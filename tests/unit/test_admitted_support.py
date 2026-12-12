@@ -116,3 +116,45 @@ def test_existing_support_output_fails_before_admission(tmp_path, monkeypatch) -
     monkeypatch.setattr(admitted_support, "gate_emitted_facts", unexpected_admission)
     with pytest.raises(FileExistsError, match="already exists"):
         admitted_support.mine_admitted_support(bundle=_bundle(), **paths)
+
+
+@pytest.mark.parametrize("invalid_depth", [-1, True])
+def test_invalid_max_depth_is_rejected_before_admission(
+    tmp_path, monkeypatch, invalid_depth
+) -> None:
+    def unexpected_admission(**kwargs):
+        raise AssertionError("admission must not run")
+
+    monkeypatch.setattr(admitted_support, "gate_emitted_facts", unexpected_admission)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        admitted_support.mine_admitted_support(
+            bundle=_bundle(), **_paths(tmp_path), max_depth=invalid_depth
+        )
+
+
+def test_max_depth_is_forwarded_to_mine_support(tmp_path, monkeypatch) -> None:
+    paths = _paths(tmp_path)
+    gate = GateResult(
+        1, 0, 1, tmp_path / "gate-returned.metta", paths["quarantine_path"]
+    )
+    mining = MiningRun((), "digest", "petta-revision", "miner-revision", max_depth=2)
+    seen_depth: list[int] = []
+
+    monkeypatch.setattr(admitted_support, "gate_emitted_facts", lambda **_kwargs: gate)
+
+    def run_miner(**kwargs):
+        seen_depth.append(kwargs["max_depth"])
+        return mining
+
+    monkeypatch.setattr(admitted_support, "mine_support", run_miner)
+    monkeypatch.setattr(
+        admitted_support,
+        "write_support_jsonl",
+        lambda _run, path: Path(path),
+    )
+    result = admitted_support.mine_admitted_support(
+        bundle=_bundle(), **paths, max_depth=2
+    )
+    assert seen_depth == [2]
+    assert result.mining.max_depth == 2
+

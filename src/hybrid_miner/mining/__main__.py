@@ -27,6 +27,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments.add_argument("--miner-root", type=Path, required=True)
     arguments.add_argument("--output", type=Path, required=True)
     arguments.add_argument("--min-support", type=int, default=2)
+    arguments.add_argument(
+        "--max-depth",
+        type=int,
+        default=0,
+        help="conjunction-expansion depth (0 = 2 clauses, d = up to d+2 clauses)",
+    )
     arguments.add_argument("--swipl", default="swipl")
     options = arguments.parse_args(argv)
     try:
@@ -35,6 +41,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             petta_root=options.petta_root,
             miner_root=options.miner_root,
             min_support=options.min_support,
+            max_depth=options.max_depth,
             swipl=options.swipl,
         )
         output = write_support_jsonl(run, options.output)

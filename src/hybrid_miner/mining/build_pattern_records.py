@@ -354,7 +354,13 @@ def _record(
                 next(iter(model_revisions)) if len(model_revisions) == 1 else None
             ),
         ),
-        generator_history=("hyperon-miner:depth-zero",),
+        generator_history=(
+            "hyperon-miner:depth-zero",
+            *(
+                f"hyperon-miner:depth-{step}"
+                for step in range(1, max(1, len(clauses) - 1))
+            ),
+        ),
         cheap_features={
             "clause_count": len(clauses),
             "variable_count": len(variables),

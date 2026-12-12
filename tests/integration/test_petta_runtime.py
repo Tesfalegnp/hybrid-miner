@@ -1016,3 +1016,232 @@ def test_real_petta_admission_mining_and_exact_bindings(
         len((tmp_path / "blocked-quarantine.jsonl").read_text().splitlines())
         == evidence_count
     )
+
+
+def test_real_petta_depth_one_to_three_discovery(tmp_path: Path) -> None:
+    """Depth 1-3 expands multi-clause patterns cumulatively through PatternRecord."""
+    bundle = OntologyBundle.model_validate(
+        {
+            "contract_version": "ontology-bundle-v1",
+            "bundle_id": "depth-test",
+            "bundle_version": "1",
+            "ontology_versions": ["upper-v1"],
+            "types": ["Event", "Entity", "Item"],
+            "predicates": [
+                {
+                    "name": "Event",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Event"]],
+                },
+                {
+                    "name": "Agent",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Event"], ["Entity"]],
+                },
+                {
+                    "name": "Person",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Entity"]],
+                },
+                {
+                    "name": "Theme",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Event"], ["Item"]],
+                },
+                {
+                    "name": "Item",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Item"]],
+                },
+            ],
+        }
+    )
+    docs = []
+    for index, (actor, event, item) in enumerate(
+        (("mira", "buying", "book"), ("nora", "buying", "pen")), 1
+    ):
+        text = f"{actor} {event} {item}."
+        docs.append(
+            bundle.validate_document(
+                SemanticDocument.model_validate(
+                    {
+                        "document_id": f"doc-{index}",
+                        "corpus_id": "depth-corpus",
+                        "source_text": text,
+                        "parser": {
+                            "model": "fixture",
+                            "parser_version": "1",
+                            "prompt_version": "1",
+                            "ontology_versions": ["upper-v1"],
+                        },
+                        "entities": [
+                            {
+                                "id": actor,
+                                "type": "Entity",
+                                "span": {"start": 0, "end": 4},
+                            },
+                            {
+                                "id": event,
+                                "type": "Event",
+                                "span": {"start": 5, "end": 11},
+                            },
+                            {
+                                "id": item,
+                                "type": "Item",
+                                "span": {"start": 12, "end": 15},
+                            },
+                        ],
+                        "assertions": [
+                            {
+                                "predicate": "Event",
+                                "arguments": [event],
+                                "argument_types": ["Event"],
+                                "status": "extracted-hypothesis",
+                                "confidence": 0.9,
+                                "source_spans": [{"start": 5, "end": 11}],
+                            },
+                            {
+                                "predicate": "Agent",
+                                "arguments": [event, actor],
+                                "argument_types": ["Event", "Entity"],
+                                "status": "extracted-hypothesis",
+                                "confidence": 0.9,
+                                "source_spans": [{"start": 0, "end": 11}],
+                            },
+                            {
+                                "predicate": "Person",
+                                "arguments": [actor],
+                                "argument_types": ["Entity"],
+                                "status": "extracted-hypothesis",
+                                "confidence": 0.9,
+                                "source_spans": [{"start": 0, "end": 4}],
+                            },
+                            {
+                                "predicate": "Theme",
+                                "arguments": [event, item],
+                                "argument_types": ["Event", "Item"],
+                                "status": "extracted-hypothesis",
+                                "confidence": 0.9,
+                                "source_spans": [{"start": 5, "end": 15}],
+                            },
+                            {
+                                "predicate": "Item",
+                                "arguments": [item],
+                                "argument_types": ["Item"],
+                                "status": "extracted-hypothesis",
+                                "confidence": 0.9,
+                                "source_spans": [{"start": 12, "end": 15}],
+                            },
+                        ],
+                    }
+                )
+            )
+        )
+    source = tmp_path / "documents.jsonl"
+    source.write_text(
+        "".join(doc.canonical_json() + "\n" for doc in docs), encoding="utf-8"
+    )
+    atoms = tmp_path / "facts.metta"
+    metadata = tmp_path / "metadata.metta"
+    provenance = tmp_path / "provenance.jsonl"
+    emit_petta(
+        bundle=bundle,
+        input_path=source,
+        atoms_path=atoms,
+        metadata_path=metadata,
+        provenance_path=provenance,
+    )
+    petta_root, miner_root = _runtime_root("PETTA_ROOT"), _runtime_root("MINER_ROOT")
+
+    patterns_by_depth: dict[int, set[str]] = {}
+    for depth in (0, 1, 2, 3):
+        depth_dir = tmp_path / f"depth-{depth}"
+        depth_dir.mkdir()
+        admitted = depth_dir / "admitted.metta"
+        support = depth_dir / "support.jsonl"
+        run = mine_admitted_support(
+            bundle=bundle,
+            documents_path=source,
+            emitted_atoms_path=atoms,
+            metadata_path=metadata,
+            provenance_path=provenance,
+            petta_root=petta_root,
+            miner_root=miner_root,
+            admitted_atoms_path=admitted,
+            quarantine_path=depth_dir / "quarantine.jsonl",
+            support_path=support,
+            min_support=2,
+            max_depth=depth,
+        )
+        patterns_by_depth[depth] = {record.pattern for record in run.mining.records}
+        if depth == 3:
+            exact = depth_dir / "exact.jsonl"
+            accepted, _ = recover_exact_matches(
+                bundle=bundle,
+                documents_path=source,
+                atoms_path=admitted,
+                provenance_path=provenance,
+                admission_path=run.admission.admission_path,
+                support_path=support,
+                petta_root=petta_root,
+                miner_root=miner_root,
+                output_path=exact,
+                rejected_path=depth_dir / "exact-rejected.jsonl",
+                min_support=2,
+            )
+            assert accepted > 0
+            records_path = depth_dir / "pattern-records.jsonl"
+            built, rejected = build_pattern_records(
+                bundle=bundle,
+                documents_path=source,
+                atoms_path=admitted,
+                provenance_path=provenance,
+                admission_path=run.admission.admission_path,
+                exact_path=exact,
+                output_path=records_path,
+                rejected_path=depth_dir / "records-rejected.jsonl",
+            )
+            assert built == accepted
+            assert rejected == 0
+            records = [
+                PatternRecord.from_canonical_json(line)
+                for line in records_path.read_text(encoding="utf-8").splitlines()
+            ]
+            assert any(
+                r.cheap_features["clause_count"] == 5
+                and r.expensive_endpoint == {"observed_support": 2}
+                and r.provenance.source_document_ids == ("doc-1", "doc-2")
+                and r.generator_history
+                == (
+                    "hyperon-miner:depth-zero",
+                    "hyperon-miner:depth-1",
+                    "hyperon-miner:depth-2",
+                    "hyperon-miner:depth-3",
+                )
+                for r in records
+            )
+
+    p_d0 = "(, (Agent@upper-v1 $v0 $v1) (Event@upper-v1 $v0))"
+    p_d1 = "(, (Agent@upper-v1 $v0 $v1) (Event@upper-v1 $v0) (Theme@upper-v1 $v0 $v2))"
+    p_d2 = (
+        "(, (Agent@upper-v1 $v0 $v1) (Event@upper-v1 $v0) "
+        "(Item@upper-v1 $v2) (Theme@upper-v1 $v0 $v2))"
+    )
+    p_d3 = (
+        "(, (Agent@upper-v1 $v0 $v1) (Event@upper-v1 $v0) "
+        "(Item@upper-v1 $v2) (Person@upper-v1 $v1) (Theme@upper-v1 $v0 $v2))"
+    )
+    assert p_d0 in patterns_by_depth[0]
+    assert p_d1 not in patterns_by_depth[0]
+    assert p_d1 in patterns_by_depth[1]
+    assert p_d2 not in patterns_by_depth[1]
+    assert p_d2 in patterns_by_depth[2]
+    assert p_d3 not in patterns_by_depth[2]
+    assert p_d3 in patterns_by_depth[3]
+    assert (
+        patterns_by_depth[0]
+        < patterns_by_depth[1]
+        < patterns_by_depth[2]
+        < patterns_by_depth[3]
+    )
+
