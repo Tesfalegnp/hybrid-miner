@@ -98,10 +98,38 @@ The output should include `(, (Product $v0) (Purchased $v1 $v0))` with support
 `2`; other patterns may appear. Each JSONL row contains `pattern`, `support`,
 `graph_sha256`, `petta_revision`, and `miner_revision`.
 
+To run deeper discovery with resource budgets and persist an execution summary:
+
+```sh
+python -m hybrid_miner.mining --atoms purchases.metta --petta-root ../PeTTa --miner-root ./hyperon-miner --output purchases.d2.support.jsonl --min-support 2 --max-depth 2 --max-candidates 200 --time-budget-seconds 60 --summary-output purchases.d2.summary.json
+```
+
 Use fresh output paths for every workflow; existing artifacts are not
 overwritten. MeTTa imports can execute code, so run only trusted graph files.
 Raw support counts matching variable bindings, not distinct documents or
 independently verified evidence.
+
+### Discovery depth semantics and budgets
+
+Both `hybrid_miner.mining` and `hybrid_miner.mining.admitted_support` expose
+`DiscoveryConfig` / CLI options:
+
+- `--max-depth` (default `0`): cumulative conjunction-expansion depth following
+  upstream Hyperon Miner semantics:
+  - `0`: runs the pinned upstream depth-zero baseline (one conjunction expansion
+    from 1-clause seeds, producing 2-clause patterns).
+  - `d >= 1`: retains depth-0..`d` patterns up to `d + 2` clauses (for example,
+    `max-depth 1` up to 3 clauses, `max-depth 2` up to 4 clauses, `max-depth 3`
+    up to 5 clauses) by iteratively expanding canonical frontier patterns with
+    linked 1-clause seeds and verifying exact PeTTa support `>= min_support`.
+- `--max-candidates`: caps total unique canonical candidates generated/evaluated
+  across the run; deterministic under sorted frontier ordering.
+- `--time-budget-seconds`: wall-clock discovery budget across mining and PeTTa
+  support checks.
+- `--max-memory-mb`: sets SWI-Prolog `--stack_limit` and bounds Python RSS.
+- `--summary-output`: writes a JSON `DiscoverySummary` recording
+  `depth_reached`, `completed`, `stopped_reason`, candidate/rejection/budget
+  counts, `elapsed_seconds`, and `peak_rss_mb`.
 
 ## Source-grounded document workflow
 
@@ -182,11 +210,12 @@ assertions or rule fragments. Candidate construction then verifies those binding
 before creating records. A graph, bundle, runtime-revision, or provenance
 mismatch aborts the exact run without output.
 
-Exact checking excludes bindings that reuse one ground fact across clauses,
-while retaining other qualifying bindings of the same pattern. Outputs record
-both `reported_support` and `qualifying_support`; candidate observed support
-uses the latter. Additional evidence occurrences for a fact do not increase
-binding support. Bindings crossing source documents remain rejected.
+Exact checking excludes both bindings that reuse one ground fact across clauses
+and bindings that cross source documents into `excluded_bindings`, while
+retaining all valid intra-document qualifying bindings of the same pattern.
+Outputs record both `reported_support` and `qualifying_support`; candidate
+observed support uses the latter. Additional evidence occurrences for a fact do
+not increase binding support.
 
 Exact bindings are ordered by corpus, document, and variable assignment.
 Candidate construction keeps each binding's evidence and confidence values
@@ -292,40 +321,43 @@ input features used to predict that endpoint.
 
 ## Current limits
 
-The fixed depth-zero baseline expands atomic seeds once, producing two-clause
-candidates. Higher-depth or learned search, rule execution, candidate approval,
-embedding, and indexing are not provided by this interface. Large-corpus
-throughput and downstream utility have not been established.
+Stage 1 supports configurable cumulative depth (`--max-depth`), scalable
+branch-and-bound canonicalization beyond 6 clauses, per-binding cross-document
+exclusion, and deterministic resource budgets (`--max-candidates`,
+`--time-budget-seconds`, `--max-memory-mb`, cancellation, and
+`DiscoverySummary` reporting). Higher-depth self-join combinations (e.g.,
+repeated predicates on the same entity) are still filtered downstream under
+`distinct-ground-facts-v1` rather than pruned inside PeTTa. Learned search
+controllers (SVM/STLM), Transformer integration, causal usefulness evaluation,
+rule execution, candidate approval, embedding, and indexing remain unimplemented
+(later stages). PeTTa mining and exact verification require the pinned
+`PeTTa` (`ebdb51168135f7fdf68c59acf7521a1b85c19ba0`) and `./hyperon-miner`
+(`e955479bca1603597529d175cc22ac1583c67e15`) revisions with SWI-Prolog and SciPy.
 
 Implementation references: [document contracts](src/hybrid_miner/contracts/semantic_document.py),
 [ontology validation](src/hybrid_miner/ontology/bundle.py),
-[PeTTa runner](src/hybrid_miner/mining/petta_runner.py), and
+[PeTTa runner](src/hybrid_miner/mining/petta_runner.py),
+[canonicalization](src/hybrid_miner/mining/canonicalize_patterns.py),
+[exact matching](src/hybrid_miner/mining/exact_matches.py), and
 [candidate construction](src/hybrid_miner/mining/build_pattern_records.py).
 
 ## Development and checks
 
 ```sh
 python -m pip install -e ".[dev]"
-python -m pytest tests/unit -q
+PYTHONPATH=src python -m pytest tests/unit -v
 python -m ruff check src tests
 python -m black --check src tests
 python -m mypy src/hybrid_miner
 pre-commit install
 ```
 
-For real-runtime integration coverage, complete setup and set checkout paths.
-On PowerShell:
-
-```powershell
-$env:PETTA_ROOT = (Resolve-Path ..\PeTTa).Path
-$env:MINER_ROOT = (Resolve-Path .\hyperon-miner).Path
-python -m pytest tests/integration -q
-```
-
-On a POSIX shell:
+For real-runtime integration coverage and Stage 1 benchmarking, complete setup
+and set checkout paths. On a POSIX shell:
 
 ```sh
-PETTA_ROOT="$(cd ../PeTTa && pwd)" MINER_ROOT="$(pwd)/hyperon-miner" python -m pytest tests/integration -q
+PETTA_ROOT="$(cd ../PeTTa && pwd)" MINER_ROOT="$(pwd)/hyperon-miner" PYTHONPATH=src python -m pytest tests/integration -v
+PETTA_ROOT="$(cd ../PeTTa && pwd)" MINER_ROOT="$(pwd)/hyperon-miner" PYTHONPATH=src python benchmarks/stage1_benchmark.py --docs 4 --min-support 2
 ```
 
 CI checks unit tests, formatting, lint, types, the submodule pin, and a separate

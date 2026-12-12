@@ -39,3 +39,7 @@ known-first-party = ["hybrid_miner"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
+
+[tool.pyright]
+pythonVersion = "3.11"
+extraPaths = ["src"]
