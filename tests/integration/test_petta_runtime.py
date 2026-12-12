@@ -1245,3 +1245,173 @@ def test_real_petta_depth_one_to_three_discovery(tmp_path: Path) -> None:
         < patterns_by_depth[3]
     )
 
+
+def test_real_petta_mixed_intra_and_cross_document_bindings_survive(
+    tmp_path: Path,
+) -> None:
+    """Shared provisional-relation patterns exclude cross-doc pairs per binding."""
+    bundle = OntologyBundle.model_validate(
+        {
+            "contract_version": "ontology-bundle-v1",
+            "bundle_id": "mixed-cross-doc",
+            "bundle_version": "1",
+            "ontology_versions": ["upper-v1"],
+            "types": ["Entity"],
+            "predicates": [],
+        }
+    )
+    docs = []
+    for doc_id, (e_a, e_b) in (
+        ("doc-1", ("alice", "bob")),
+        ("doc-2", ("carol", "dave")),
+    ):
+        text = f"{e_a} {e_b}."
+        docs.append(
+            bundle.validate_document(
+                SemanticDocument.model_validate(
+                    {
+                        "document_id": doc_id,
+                        "corpus_id": "cross-corpus",
+                        "source_text": text,
+                        "parser": {
+                            "model": "fixture",
+                            "parser_version": "1",
+                            "prompt_version": "1",
+                            "ontology_versions": ["upper-v1"],
+                        },
+                        "entities": [
+                            {
+                                "id": e_a,
+                                "type": "Entity",
+                                "span": {"start": 0, "end": len(e_a)},
+                            },
+                            {
+                                "id": e_b,
+                                "type": "Entity",
+                                "span": {"start": len(e_a) + 1, "end": len(text) - 1},
+                            },
+                        ],
+                        "assertions": [
+                            {
+                                "predicate": "ProvisionalRelation",
+                                "provisional_relation_id": "likes",
+                                "arguments": [e_a],
+                                "argument_types": ["Entity"],
+                                "status": "extracted-hypothesis",
+                                "confidence": 0.9,
+                                "source_spans": [{"start": 0, "end": len(e_a)}],
+                            },
+                            {
+                                "predicate": "ProvisionalRelation",
+                                "provisional_relation_id": "likes",
+                                "arguments": [e_b],
+                                "argument_types": ["Entity"],
+                                "status": "extracted-hypothesis",
+                                "confidence": 0.85,
+                                "source_spans": [
+                                    {"start": len(e_a) + 1, "end": len(text) - 1}
+                                ],
+                            },
+                        ],
+                    }
+                )
+            )
+        )
+    source = tmp_path / "documents.jsonl"
+    source.write_text(
+        "".join(doc.canonical_json() + "\n" for doc in docs), encoding="utf-8"
+    )
+    atoms, metadata, provenance, admitted, support, exact, patterns = (
+        tmp_path / name
+        for name in (
+            "facts.metta",
+            "metadata.metta",
+            "provenance.jsonl",
+            "admitted.metta",
+            "support.jsonl",
+            "exact.jsonl",
+            "patterns.jsonl",
+        )
+    )
+    emit_petta(
+        bundle=bundle,
+        input_path=source,
+        atoms_path=atoms,
+        metadata_path=metadata,
+        provenance_path=provenance,
+    )
+    petta_root, miner_root = _runtime_root("PETTA_ROOT"), _runtime_root("MINER_ROOT")
+    admission = tmp_path / "admission.json"
+    mine_admitted_support(
+        bundle=bundle,
+        documents_path=source,
+        emitted_atoms_path=atoms,
+        metadata_path=metadata,
+        provenance_path=provenance,
+        petta_root=petta_root,
+        miner_root=miner_root,
+        admitted_atoms_path=admitted,
+        admission_path=admission,
+        quarantine_path=tmp_path / "quarantine.jsonl",
+        support_path=support,
+        min_support=2,
+    )
+    accepted, rejected = recover_exact_matches(
+        bundle=bundle,
+        documents_path=source,
+        atoms_path=admitted,
+        provenance_path=provenance,
+        admission_path=admission,
+        support_path=support,
+        petta_root=petta_root,
+        miner_root=miner_root,
+        output_path=exact,
+        rejected_path=tmp_path / "exact-rejected.jsonl",
+        min_support=2,
+    )
+    assert accepted >= 1
+    rejected_rows = [
+        json.loads(line)
+        for line in (tmp_path / "exact-rejected.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert len(rejected_rows) == rejected
+    assert all("reuses a ground fact" in row["reason"] for row in rejected_rows)
+    exact_rows = [
+        json.loads(line) for line in exact.read_text(encoding="utf-8").splitlines()
+    ]
+    shared = next(
+        row
+        for row in exact_rows
+        if row["pattern"].count("ProvisionalRelation@") == 2
+        and "$v0" in row["pattern"]
+    )
+    assert shared["qualifying_support"] == 4
+    assert any(
+        item["reason"] == "one binding crosses source documents"
+        for item in shared["excluded_bindings"]
+    )
+    assert any(
+        item["reason"] == "one binding reuses a ground fact across clauses"
+        for item in shared["excluded_bindings"]
+    )
+    assert build_pattern_records(
+        bundle=bundle,
+        documents_path=source,
+        atoms_path=admitted,
+        provenance_path=provenance,
+        admission_path=admission,
+        exact_path=exact,
+        output_path=patterns,
+        rejected_path=tmp_path / "records-rejected.jsonl",
+    ) == (accepted, 0)
+    records = [
+        PatternRecord.from_canonical_json(line)
+        for line in patterns.read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(
+        r.expensive_endpoint == {"observed_support": 4}
+        and r.provenance.source_document_ids == ("doc-1", "doc-2")
+        for r in records
+    )

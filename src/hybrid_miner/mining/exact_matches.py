@@ -65,6 +65,10 @@ class _ReusedGroundFact(ValueError):
     """A valid conjunction binding fails the distinct-ground-facts policy."""
 
 
+class _CrossDocumentBinding(ValueError):
+    """A conjunction binding combines ground facts across source documents."""
+
+
 class _ArtifactModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -443,15 +447,22 @@ def _linked_binding(
     )
     if any(atom not in facts for atom in grounded):
         raise ValueError("PeTTa binding does not resolve to emitted facts")
+    if any(not evidence.get(atom) for atom in grounded):
+        raise ValueError("PeTTa binding lacks supporting source evidence")
     rows = [row for atom in grounded for row in evidence[atom]]
     identities = {(row.corpus_id, row.document_id) for row in rows}
+    if len(identities) > 1:
+        raise _CrossDocumentBinding("one binding crosses source documents")
     if len(identities) != 1:
-        raise ValueError("one binding crosses source documents")
+        raise ValueError("PeTTa binding lacks source document identity")
     if len(set(grounded)) != len(grounded):
         raise _ReusedGroundFact("one binding reuses a ground fact across clauses")
     linked = []
     for row in rows:
-        document = documents[(row.corpus_id, row.document_id)]
+        identity = (row.corpus_id, row.document_id)
+        if identity not in documents:
+            raise ValueError("PeTTa binding references unknown source document")
+        document = documents[identity]
         if isinstance(row, _RuleEvidence):
             name, _ = rule_part(row.rule, row.fact_index)
             spans, confidence = rule_source(row.rule, row.fact_index)
@@ -650,7 +661,7 @@ def recover_exact_matches(
                             documents=documents,
                         )
                     )
-                except _ReusedGroundFact as error:
+                except (_ReusedGroundFact, _CrossDocumentBinding) as error:
                     excluded.append(
                         {
                             "variables": dict(zip(variables, values, strict=True)),
@@ -658,13 +669,23 @@ def recover_exact_matches(
                         }
                     )
             if len(linked) < min_support:
+                exclusion_notes: list[str] = []
+                if any(
+                    "reuses a ground fact" in str(item["reason"]) for item in excluded
+                ):
+                    exclusion_notes.append(
+                        "a binding that reuses a ground fact is excluded"
+                    )
+                if any(
+                    "crosses source documents" in str(item["reason"])
+                    for item in excluded
+                ):
+                    exclusion_notes.append(
+                        "a binding that crosses source documents is excluded"
+                    )
                 raise ValueError(
                     f"qualifying support {len(linked)} is below minimum {min_support}"
-                    + (
-                        "; a binding that reuses a ground fact is excluded"
-                        if excluded
-                        else ""
-                    )
+                    + (f"; {'; '.join(exclusion_notes)}" if exclusion_notes else "")
                 )
         except ValueError as error:
             rejected.append(

@@ -5,10 +5,12 @@ import json
 
 import pytest
 
+from hybrid_miner.contracts.pattern_record import PatternRecord
 from hybrid_miner.contracts.semantic_document import SemanticDocument
 from hybrid_miner.emission.emit_petta import emit_petta
 from hybrid_miner.emission.symbols import entity_symbol
 from hybrid_miner.mining import exact_matches
+from hybrid_miner.mining.build_pattern_records import build_pattern_records
 from hybrid_miner.mining.exact_matches import (
     _documents,
     _evidence_index,
@@ -265,3 +267,307 @@ def test_filters_bindings_without_discarding_valid_candidate(
     assert exact_matches.recover_exact_matches(**options) == expected
     assert repeated_output.read_bytes() == output.read_bytes()
     assert repeated_rejected.read_bytes() == rejected.read_bytes()
+
+
+def test_excludes_cross_document_bindings_while_preserving_intra_document_evidence(
+    tmp_path, monkeypatch
+) -> None:
+    bundle = OntologyBundle.model_validate(
+        {
+            "contract_version": "ontology-bundle-v1",
+            "bundle_id": "cross-doc-test",
+            "bundle_version": "1",
+            "ontology_versions": ["upper-v1"],
+            "types": ["Entity"],
+            "predicates": [
+                {
+                    "name": "P",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Entity"]],
+                },
+                {
+                    "name": "Q",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Entity"]],
+                },
+            ],
+        }
+    )
+    docs = [
+        SemanticDocument.model_validate(
+            {
+                "document_id": "doc-1",
+                "corpus_id": "corpus-1",
+                "source_text": "a1 a2 b1.",
+                "parser": {
+                    "model": "teacher",
+                    "parser_version": "parser-v1",
+                    "prompt_version": "prompt-v1",
+                    "ontology_versions": ["upper-v1"],
+                },
+                "entities": [
+                    {"id": "a1", "type": "Entity", "span": {"start": 0, "end": 2}},
+                    {"id": "a2", "type": "Entity", "span": {"start": 3, "end": 5}},
+                    {"id": "b1", "type": "Entity", "span": {"start": 6, "end": 8}},
+                ],
+                "assertions": [
+                    {
+                        "predicate": "P",
+                        "arguments": ["a1"],
+                        "argument_types": ["Entity"],
+                        "status": "extracted-hypothesis",
+                        "confidence": 0.9,
+                        "source_spans": [{"start": 0, "end": 2}],
+                    },
+                    {
+                        "predicate": "P",
+                        "arguments": ["a2"],
+                        "argument_types": ["Entity"],
+                        "status": "extracted-hypothesis",
+                        "confidence": 0.85,
+                        "source_spans": [{"start": 3, "end": 5}],
+                    },
+                    {
+                        "predicate": "Q",
+                        "arguments": ["b1"],
+                        "argument_types": ["Entity"],
+                        "status": "extracted-hypothesis",
+                        "confidence": 0.8,
+                        "source_spans": [{"start": 6, "end": 8}],
+                    },
+                ],
+            }
+        ),
+        SemanticDocument.model_validate(
+            {
+                "document_id": "doc-2",
+                "corpus_id": "corpus-1",
+                "source_text": "c1 d1 d2.",
+                "parser": {
+                    "model": "teacher",
+                    "parser_version": "parser-v1",
+                    "prompt_version": "prompt-v1",
+                    "ontology_versions": ["upper-v1"],
+                },
+                "entities": [
+                    {"id": "c1", "type": "Entity", "span": {"start": 0, "end": 2}},
+                    {"id": "d1", "type": "Entity", "span": {"start": 3, "end": 5}},
+                    {"id": "d2", "type": "Entity", "span": {"start": 6, "end": 8}},
+                ],
+                "assertions": [
+                    {
+                        "predicate": "P",
+                        "arguments": ["c1"],
+                        "argument_types": ["Entity"],
+                        "status": "extracted-hypothesis",
+                        "confidence": 0.95,
+                        "source_spans": [{"start": 0, "end": 2}],
+                    },
+                    {
+                        "predicate": "Q",
+                        "arguments": ["d1"],
+                        "argument_types": ["Entity"],
+                        "status": "extracted-hypothesis",
+                        "confidence": 0.75,
+                        "source_spans": [{"start": 3, "end": 5}],
+                    },
+                    {
+                        "predicate": "Q",
+                        "arguments": ["d2"],
+                        "argument_types": ["Entity"],
+                        "status": "extracted-hypothesis",
+                        "confidence": 0.7,
+                        "source_spans": [{"start": 6, "end": 8}],
+                    },
+                ],
+            }
+        ),
+    ]
+    source = tmp_path / "documents.jsonl"
+    source.write_text(
+        "".join(doc.canonical_json() + "\n" for doc in docs), encoding="utf-8"
+    )
+    atoms = tmp_path / "facts.metta"
+    provenance = tmp_path / "provenance.jsonl"
+    emit_petta(
+        bundle=bundle,
+        input_path=source,
+        atoms_path=atoms,
+        metadata_path=tmp_path / "metadata.metta",
+        provenance_path=provenance,
+    )
+    a1, a2, b1 = (
+        entity_symbol("corpus-1", "doc-1", name) for name in ("a1", "a2", "b1")
+    )
+    c1, d1, d2 = (
+        entity_symbol("corpus-1", "doc-2", name) for name in ("c1", "d1", "d2")
+    )
+    # 4 valid intra-document bindings + 5 invalid cross-document bindings = 9 total
+    all_bindings = [
+        (p, q) for p in (a1, a2, c1) for q in (b1, d1, d2)
+    ]
+    pattern = "(, (P@upper-v1 $v0) (Q@upper-v1 $v1))"
+    support = tmp_path / "support.jsonl"
+    support.write_text(
+        json.dumps(
+            {
+                "pattern": pattern,
+                "support": len(all_bindings),
+                "graph_sha256": hashlib.sha256(atoms.read_bytes()).hexdigest(),
+                "petta_revision": "runtime",
+                "miner_revision": "runtime",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(exact_matches, "_revision", lambda _root: "runtime")
+    monkeypatch.setattr(
+        exact_matches, "_query_bindings", lambda *a, **kw: {0: all_bindings}
+    )
+
+    exact_out = tmp_path / "exact.jsonl"
+    exact_rej = tmp_path / "exact-rejected.jsonl"
+    assert exact_matches.recover_exact_matches(
+        bundle=bundle,
+        documents_path=source,
+        atoms_path=atoms,
+        provenance_path=provenance,
+        support_path=support,
+        petta_root=tmp_path,
+        miner_root=tmp_path,
+        output_path=exact_out,
+        rejected_path=exact_rej,
+        min_support=2,
+    ) == (1, 0)
+
+    exact_row = json.loads(exact_out.read_text(encoding="utf-8"))
+    assert exact_row["reported_support"] == 9
+    assert exact_row["qualifying_support"] == 4
+    assert len(exact_row["excluded_bindings"]) == 5
+    assert all(
+        item["reason"] == "one binding crosses source documents"
+        for item in exact_row["excluded_bindings"]
+    )
+    assert [b["document_id"] for b in exact_row["exact_bindings"]] == [
+        "doc-1",
+        "doc-1",
+        "doc-2",
+        "doc-2",
+    ]
+
+    records_out = tmp_path / "records.jsonl"
+    records_rej = tmp_path / "records-rejected.jsonl"
+    assert build_pattern_records(
+        bundle=bundle,
+        documents_path=source,
+        atoms_path=atoms,
+        provenance_path=provenance,
+        exact_path=exact_out,
+        output_path=records_out,
+        rejected_path=records_rej,
+    ) == (1, 0)
+    record = PatternRecord.from_canonical_json(
+        records_out.read_text(encoding="utf-8").strip()
+    )
+    assert record.provenance.source_document_ids == ("doc-1", "doc-2")
+    assert record.expensive_endpoint == {"observed_support": 4}
+    assert record.expensive_trace is not None
+    assert record.expensive_trace["reported_support"] == 9
+    assert record.expensive_trace["excluded_binding_count"] == 5
+
+
+def test_rejects_pattern_when_only_cross_document_bindings_exist(
+    tmp_path, monkeypatch
+) -> None:
+    bundle = _bundle()
+    doc1 = _document()
+    doc2_data = doc1.model_dump(mode="json")
+    doc2_data["document_id"] = "doc-2"
+    source = tmp_path / "documents.jsonl"
+    source.write_text(
+        doc1.canonical_json()
+        + "\n"
+        + SemanticDocument.model_validate(doc2_data).canonical_json()
+        + "\n",
+        encoding="utf-8",
+    )
+    atoms = tmp_path / "facts.metta"
+    provenance = tmp_path / "provenance.jsonl"
+    emit_petta(
+        bundle=bundle,
+        input_path=source,
+        atoms_path=atoms,
+        metadata_path=tmp_path / "metadata.metta",
+        provenance_path=provenance,
+    )
+    e1 = entity_symbol("corpus-1", "doc-1", "singing")
+    e2 = entity_symbol("corpus-1", "doc-2", "singing")
+    n2 = entity_symbol("corpus-1", "doc-2", "nora")
+    pattern = "(, (Agent@upper-v1 $v0 $v1) (Event@upper-v1 $v2))"
+    support = tmp_path / "support.jsonl"
+    support.write_text(
+        json.dumps(
+            {
+                "pattern": pattern,
+                "support": 1,
+                "graph_sha256": hashlib.sha256(atoms.read_bytes()).hexdigest(),
+                "petta_revision": "runtime",
+                "miner_revision": "runtime",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(exact_matches, "_revision", lambda _root: "runtime")
+    monkeypatch.setattr(
+        exact_matches, "_query_bindings", lambda *a, **kw: {0: [(e2, n2, e1)]}
+    )
+
+    out, rej = tmp_path / "exact.jsonl", tmp_path / "rejected.jsonl"
+    assert exact_matches.recover_exact_matches(
+        bundle=bundle,
+        documents_path=source,
+        atoms_path=atoms,
+        provenance_path=provenance,
+        support_path=support,
+        petta_root=tmp_path,
+        miner_root=tmp_path,
+        output_path=out,
+        rejected_path=rej,
+        min_support=1,
+    ) == (0, 1)
+    row = json.loads(rej.read_text(encoding="utf-8"))
+    assert row["qualifying_support"] == 0
+    assert len(row["excluded_bindings"]) == 1
+    assert "crosses source documents" in row["reason"]
+
+
+def test_linked_binding_rejects_missing_evidence_and_missing_document(
+    tmp_path,
+) -> None:
+    facts, documents, evidence, _ = _artifacts(tmp_path)
+    pattern = "(, (Agent@upper-v1 $v0 $v1) (Event@upper-v1 $v0))"
+    clauses, variables = _pattern_clauses(pattern, _bundle())
+    values = (
+        entity_symbol("corpus-1", "doc-1", "singing"),
+        entity_symbol("corpus-1", "doc-1", "nora"),
+    )
+    with pytest.raises(ValueError, match="lacks supporting source evidence"):
+        _linked_binding(
+            clauses,
+            variables,
+            values,
+            facts=facts,
+            evidence={},
+            documents=documents,
+        )
+    with pytest.raises(ValueError, match="unknown source document"):
+        _linked_binding(
+            clauses,
+            variables,
+            values,
+            facts=facts,
+            evidence=evidence,
+            documents={},
+        )
