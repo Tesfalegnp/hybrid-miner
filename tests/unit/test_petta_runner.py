@@ -147,3 +147,50 @@ def test_mine_support_depths_zero_to_three_cumulative_and_deterministic(
     assert p0 < p1 < p2 < p3
     assert p3 == set(supported_patterns)
     assert run3 == run3_repeat
+
+
+def test_mine_support_supports_more_than_six_clauses_without_duplicate_evals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    atoms = tmp_path / "atoms.metta"
+    atoms.write_text("(P0 x1)\n(P0 x2)\n", encoding="utf-8")
+    petta = tmp_path / "petta"
+    (petta / "src").mkdir(parents=True)
+    (petta / "src" / "main.pl").write_text("% stub\n", encoding="utf-8")
+    miner = tmp_path / "miner"
+    (miner / "experiments" / "pattern-miner").mkdir(parents=True)
+    (miner / "experiments" / "pattern-miner" / "pattern-miner.metta").write_text(
+        "; stub\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(petta_runner, "_revision", lambda _root: "rev-1")
+
+    target_chain = [
+        "(, " + " ".join(f"(P{i} $v0)" for i in range(k)) + ")" for k in range(2, 8)
+    ]
+    supported = {p: 2 for p in target_chain}
+    evaluated: list[str] = []
+
+    def fake_run(cmd, **_kwargs):
+        script = Path(cmd[-2]).read_text(encoding="utf-8")
+        if "pattern-miner &res" in script:
+            lines = [f"(SeedPattern (P{i} $_1) 2)" for i in range(7)]
+            lines.append("(supportOf (, (P0 $_9) (P1 $_9)) 2)")
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(lines), "")
+        out: list[str] = []
+        for line in script.splitlines():
+            if "(CandidateSupport " not in line:
+                continue
+            _, rest = line.split("(match &db ", 1)
+            pattern, suffix = rest.split(" 1))) (CandidateSupport ", 1)
+            index = suffix.split(" ", 1)[0]
+            evaluated.append(pattern)
+            out.append(f"(CandidateSupport {index} {supported.get(pattern, 0)})")
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(out), "")
+
+    monkeypatch.setattr(petta_runner.subprocess, "run", fake_run)
+
+    run5 = mine_support(
+        atoms_path=atoms, petta_root=petta, miner_root=miner, max_depth=5
+    )
+    assert len(evaluated) == len(set(evaluated))
+    assert target_chain[-1] in {r.pattern for r in run5.records}

@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import re
-from itertools import permutations
+from collections.abc import Sequence
 from typing import TypeAlias
 
 _TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[()]|[^\s()]+')
-_MAX_COMMUTATIVE_CLAUSES = 6
 Expression: TypeAlias = str | tuple["Expression", ...]
 
 
@@ -51,17 +50,140 @@ def _render(expression: Expression) -> str:
     return "(" + " ".join(_render(element) for element in expression) + ")"
 
 
-def _alpha_normalize(expression: Expression) -> Expression:
-    variables: dict[str, str] = {}
+def _alpha_normalize_with_map(
+    expression: Expression, var_map: dict[str, str]
+) -> tuple[str, dict[str, str]]:
+    """Render ``expression`` while extending ``var_map`` deterministically."""
+    local = dict(var_map)
 
-    def visit(value: Expression) -> Expression:
+    def visit(value: Expression) -> str:
         if isinstance(value, tuple):
-            return tuple(visit(element) for element in value)
+            return "(" + " ".join(visit(element) for element in value) + ")"
         if value.startswith("$"):
-            return variables.setdefault(value, f"$v{len(variables)}")
+            mapped = local.get(value)
+            if mapped is None:
+                mapped = f"$v{len(local)}"
+                local[value] = mapped
+            return mapped
         return value
 
-    return visit(expression)
+    return visit(expression), local
+
+
+def _collect_variables(expression: Expression, out: set[str]) -> None:
+    if isinstance(expression, tuple):
+        for element in expression:
+            _collect_variables(element, out)
+    elif expression.startswith("$"):
+        out.add(expression)
+
+
+def canonicalize_clauses(clauses: Sequence[Expression]) -> str:
+    """Return the exact lexicographically minimal canonical conjunction string.
+
+    Uses prefix-monotonic branch-and-bound over alpha-normalized clause
+    extensions with exact duplicate-clause and private-variable symmetry
+    pruning, avoiding factorial blowup while remaining order-invariant for
+    arbitrary clause counts.
+    """
+
+    count = len(clauses)
+    if count == 0:
+        raise ValueError("unsupported conjunction size")
+    if count == 1:
+        rendered, _ = _alpha_normalize_with_map(clauses[0], {})
+        return f"(, {rendered})"
+
+    clause_vars: list[frozenset[str]] = []
+    for clause in clauses:
+        found: set[str] = set()
+        _collect_variables(clause, found)
+        clause_vars.append(frozenset(found))
+
+    best: list[str] | None = None
+
+    def search(
+        remaining: list[int],
+        var_map: dict[str, str],
+        chosen: list[str],
+        tied_prefix: bool,
+    ) -> None:
+        nonlocal best
+        step = len(chosen)
+        if not remaining:
+            if best is None or chosen < best:
+                best = list(chosen)
+            return
+
+        candidates: list[tuple[str, int, dict[str, str]]] = []
+        min_rendered: str | None = None
+        for idx in remaining:
+            rendered, next_map = _alpha_normalize_with_map(clauses[idx], var_map)
+            if min_rendered is None or rendered < min_rendered:
+                min_rendered = rendered
+            candidates.append((rendered, idx, next_map))
+
+        assert min_rendered is not None
+        if tied_prefix and best is not None and min_rendered > best[step]:
+            return
+
+        tied = [
+            (idx, next_map)
+            for rendered, idx, next_map in candidates
+            if rendered == min_rendered
+        ]
+        if len(tied) == 1:
+            idx, next_map = tied[0]
+            chosen.append(min_rendered)
+            next_tied = tied_prefix and (
+                best is not None and min_rendered == best[step]
+            )
+            search(
+                [item for item in remaining if item != idx],
+                next_map,
+                chosen,
+                next_tied,
+            )
+            chosen.pop()
+            return
+
+        remaining_var_counts: dict[str, int] = {}
+        for idx in remaining:
+            for variable in clause_vars[idx]:
+                if variable not in var_map:
+                    remaining_var_counts[variable] = (
+                        remaining_var_counts.get(variable, 0) + 1
+                    )
+
+        seen_exact: set[Expression] = set()
+        seen_private = False
+        for idx, next_map in tied:
+            if tied_prefix and best is not None and min_rendered > best[step]:
+                return
+            clause = clauses[idx]
+            if clause in seen_exact:
+                continue
+            seen_exact.add(clause)
+            unmapped = clause_vars[idx] - var_map.keys()
+            if all(remaining_var_counts[variable] == 1 for variable in unmapped):
+                if seen_private:
+                    continue
+                seen_private = True
+            next_tied = tied_prefix and (
+                best is not None and min_rendered == best[step]
+            )
+            chosen.append(min_rendered)
+            search(
+                [item for item in remaining if item != idx],
+                next_map,
+                chosen,
+                next_tied,
+            )
+            chosen.pop()
+
+    search(list(range(count)), {}, [], True)
+    assert best is not None
+    return "(, " + " ".join(best) + ")"
 
 
 def canonicalize_pattern(pattern: str) -> str:
@@ -72,10 +194,6 @@ def canonicalize_pattern(pattern: str) -> str:
     if end != len(tokens) or not isinstance(expression, tuple):
         raise ValueError("pattern must contain one PeTTa expression")
     if expression[0] != ",":
-        return _render(_alpha_normalize(expression))
-    clauses = expression[1:]
-    if not clauses or len(clauses) > _MAX_COMMUTATIVE_CLAUSES:
-        raise ValueError("unsupported conjunction size")
-    return min(
-        _render(_alpha_normalize((",", *ordered))) for ordered in permutations(clauses)
-    )
+        rendered, _ = _alpha_normalize_with_map(expression, {})
+        return rendered
+    return canonicalize_clauses(expression[1:])

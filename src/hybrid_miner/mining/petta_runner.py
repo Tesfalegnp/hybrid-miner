@@ -18,9 +18,9 @@ from pathlib import Path
 
 from hybrid_miner.mining.canonicalize_patterns import (
     Expression,
+    canonicalize_clauses,
     canonicalize_pattern,
     parse_expression,
-    render_expression,
 )
 
 _MINER_MODULES = (
@@ -191,8 +191,7 @@ def _expand_frontier(
                 linked_clause = _substitute_variables(seed_expr, mapping)
                 if linked_clause in clause_set:
                     continue
-                expanded = render_expression((",", *clauses, linked_clause))
-                candidates.add(canonicalize_pattern(expanded))
+                candidates.add(canonicalize_clauses((*clauses, linked_clause)))
     return tuple(sorted(candidates))
 
 
@@ -341,12 +340,18 @@ def mine_support(
     if max_depth > 0 and support_by_pattern and seeds:
         sorted_seeds = tuple(sorted(seeds))
         frontier: tuple[str, ...] = tuple(sorted(support_by_pattern))
+        seen_candidates: set[str] = set(support_by_pattern)
         for _ in range(1, max_depth + 1):
             if not frontier:
                 break
-            candidates = _expand_frontier(frontier, sorted_seeds)
+            candidates = tuple(
+                candidate
+                for candidate in _expand_frontier(frontier, sorted_seeds)
+                if candidate not in seen_candidates
+            )
             if not candidates:
                 break
+            seen_candidates.update(candidates)
             next_supported = _evaluate_candidate_supports(
                 candidates,
                 atoms=atoms,

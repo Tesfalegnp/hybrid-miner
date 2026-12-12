@@ -286,7 +286,7 @@ def _pattern_clauses(
         for token in flat[1:]:
             if token.startswith("$") and token not in variables:
                 variables.append(token)
-    if not clauses or len(clauses) > 6:
+    if not clauses:
         raise ValueError("unsupported pattern conjunction size")
     return tuple(clauses), tuple(variables)
 
