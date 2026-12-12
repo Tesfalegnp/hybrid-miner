@@ -5,14 +5,17 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from hybrid_miner.ingestion.petta_gate import GateResult, gate_emitted_facts
 from hybrid_miner.mining.petta_runner import (
+    DiscoveryConfig,
     MiningRun,
     mine_support,
+    write_discovery_summary,
     write_support_jsonl,
 )
 from hybrid_miner.ontology import OntologyBundle
@@ -44,6 +47,12 @@ def mine_admitted_support(
     admission_path: str | Path | None = None,
     min_support: int = 2,
     max_depth: int = 0,
+    max_candidates: int | None = None,
+    time_budget_seconds: float | None = None,
+    max_memory_mb: int | None = None,
+    config: DiscoveryConfig | None = None,
+    cancel_event: threading.Event | None = None,
+    summary_path: str | Path | None = None,
     swipl: str = "swipl",
     timeout_seconds: int = 120,
 ) -> AdmittedSupportRun:
@@ -53,12 +62,23 @@ def mine_admitted_support(
     available separately for standalone use of hybrid-miner.
     """
 
+    cfg = (
+        config
+        if config is not None
+        else DiscoveryConfig(
+            min_support=min_support,
+            max_depth=max_depth,
+            max_candidates=max_candidates,
+            time_budget_seconds=time_budget_seconds,
+            max_memory_mb=max_memory_mb,
+        )
+    )
     manifest = (
         Path(admission_path)
         if admission_path is not None
         else Path(admitted_atoms_path).with_suffix(".admission.json")
     )
-    paths = (
+    paths: tuple[str | Path, ...] = (
         documents_path,
         emitted_atoms_path,
         metadata_path,
@@ -68,19 +88,15 @@ def mine_admitted_support(
         support_path,
         manifest,
     )
+    if summary_path is not None:
+        paths += (summary_path,)
     if len({Path(path).resolve() for path in paths}) != len(paths):
         raise ValueError("integrated mining input and output paths must differ")
     output = Path(support_path)
     if output.exists():
         raise FileExistsError(f"support output already exists: {output}")
-    if (
-        isinstance(min_support, bool)
-        or not isinstance(min_support, int)
-        or min_support < 1
-    ):
-        raise ValueError("min_support must be a positive integer")
-    if isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 0:
-        raise ValueError("max_depth must be a non-negative integer")
+    if summary_path is not None and Path(summary_path).exists():
+        raise FileExistsError(f"summary output already exists: {summary_path}")
 
     admission = gate_emitted_facts(
         bundle=bundle,
@@ -105,12 +121,19 @@ def mine_admitted_support(
         atoms_path=admission.atoms_path,
         petta_root=petta_root,
         miner_root=miner_root,
-        min_support=min_support,
-        max_depth=max_depth,
+        min_support=cfg.min_support,
+        max_depth=cfg.max_depth,
+        max_candidates=cfg.max_candidates,
+        time_budget_seconds=cfg.time_budget_seconds,
+        max_memory_mb=cfg.max_memory_mb,
+        cancel_event=cancel_event,
         swipl=swipl,
         timeout_seconds=timeout_seconds,
     )
-    return AdmittedSupportRun(admission, mining, write_support_jsonl(mining, output))
+    written = write_support_jsonl(mining, output)
+    if summary_path is not None:
+        write_discovery_summary(mining, summary_path)
+    return AdmittedSupportRun(admission, mining, written)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -130,6 +153,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--support-output", type=Path, required=True)
     parser.add_argument("--min-support", type=int, default=2)
     parser.add_argument("--max-depth", type=int, default=0)
+    parser.add_argument("--max-candidates", type=int)
+    parser.add_argument("--time-budget-seconds", type=float)
+    parser.add_argument("--max-memory-mb", type=int)
+    parser.add_argument("--summary-output", type=Path)
     parser.add_argument("--swipl", default="swipl")
     options = parser.parse_args(argv)
     try:
@@ -147,6 +174,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             support_path=options.support_output,
             min_support=options.min_support,
             max_depth=options.max_depth,
+            max_candidates=options.max_candidates,
+            time_budget_seconds=options.time_budget_seconds,
+            max_memory_mb=options.max_memory_mb,
+            summary_path=options.summary_output,
             swipl=options.swipl,
         )
     except AdmissionRejected as error:
@@ -160,6 +191,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{result.admission.facts} facts -> {result.admission.atoms_path}"
     )
     print(f"Support records: {len(result.mining.records)} -> {result.support_path}")
+    if result.mining.summary is not None:
+        print(
+            f"Discovery summary: depth={result.mining.summary.depth_reached}/"
+            f"{result.mining.summary.max_depth_requested}, "
+            f"stopped_reason={result.mining.summary.stopped_reason}, "
+            f"evaluated={result.mining.summary.candidates_evaluated}, "
+            f"rejected_support={result.mining.summary.candidates_rejected_support}, "
+            f"skipped_budget={result.mining.summary.candidates_skipped_budget}"
+        )
     print(
         f"Documents: {result.admission.accepted_documents} accepted, "
         f"{result.admission.rejected_documents} quarantined"
