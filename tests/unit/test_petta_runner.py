@@ -38,7 +38,7 @@ def test_raw_graph_import_does_not_require_semantic_ingestion() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "No ontology bundle" in result.stdout
+    assert "No ontology bundle" in " ".join(result.stdout.split())
     assert "--bundle" not in result.stdout
 
 
