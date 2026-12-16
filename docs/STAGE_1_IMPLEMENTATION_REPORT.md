@@ -70,9 +70,8 @@
 | [test_stage1_acceptance.py](file:///home/hope/Projects/hybrid-miner/tests/integration/test_stage1_acceptance.py) | Created | Dedicated end-to-end Acceptance 1–5 verification suite on pinned PeTTa + Hyperon Miner. |
 | [README.md](file:///home/hope/Projects/hybrid-miner/README.md) | Updated | Documents CLI flags, strategies, rare exploration, support semantics, and accurate memory/canonicalization limits. |
 | [stage-1_presentation.md](file:///home/hope/Projects/hybrid-miner/docs/stage-1_presentation.md) | Created | Self-contained live presentation & CLI demo guide with pre-demo test verification and verified expected outputs. |
-| [stage1_benchmark_results.json](file:///home/hope/Projects/hybrid-miner/docs/stage1_benchmark_results.json) | Updated | Live reproduced benchmark results from `benchmarks/stage1_benchmark.py`. |
 
-*(Removed `docs/STAGE_1_IMPLEMENTATION_PROGRESS.md` to consolidate Stage 1 reporting into this single report and `docs/stage-1_presentation.md`.)*
+*(Removed `docs/STAGE_1_IMPLEMENTATION_PROGRESS.md` and `docs/stage1_benchmark_results.json` so `docs/` retains only this consolidated report and `stage-1_presentation.md`.)*
 
 ---
 
@@ -96,8 +95,7 @@ On the 6-fact toy dataset `(Buyer buyer1)`, `(Purchased buyer1 item1)`, `(Produc
 **Command:**
 ```sh
 PETTA_ROOT=/tmp/petta-pinned MINER_ROOT=./hyperon-miner PYTHONPATH=src \
-  .venv/bin/python benchmarks/stage1_benchmark.py --docs 4 --min-support 2 \
-  --output-json docs/stage1_benchmark_results.json
+  .venv/bin/python benchmarks/stage1_benchmark.py --docs 4 --min-support 2
 ```
 
 ### Depth Comparison (`docs = 4`, `facts = 20`, `min_support = 2`)

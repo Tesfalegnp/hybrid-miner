@@ -401,14 +401,15 @@ Key fields in `budget.summary.json`:
 ## Demo 6 — Whole-Stage Benchmark (`stage1_benchmark.py`) & Cleanup
 
 **Requirement & Acceptance Covered:** Whole-Stage end-to-end verification (depths 0–3, budget controls, canonicalization scaling, multi-strategy `A–D`, rare exploration, exact evidence records, and **Acceptance 5** determinism) in one single command.  
-**Why & What:** Runs the entire Stage 1 pipeline end-to-end on the pinned PeTTa runtime, verifies `504` pre-PeTTa constraint prunings, `62` cross-strategy deduplications, `8` rare `ProvisionalRelation` admissions, `20` verified `PatternRecord`s, and `deterministic_rerun: true`, and saves the verified report to `docs/stage1_benchmark_results.json`.
+**Why & What:** Runs the entire Stage 1 pipeline end-to-end on the pinned PeTTa runtime, verifies `504` pre-PeTTa constraint prunings, `62` cross-strategy deduplications, `8` rare `ProvisionalRelation` admissions, `20` verified `PatternRecord`s, and `deterministic_rerun: true`, and optionally saves the JSON output to `/tmp/stage1_demo/stage1_benchmark_results.json`.
 
 ```sh
 cd /home/hope/Projects/hybrid-miner
+mkdir -p /tmp/stage1_demo
 
 PETTA_ROOT=/tmp/petta-pinned MINER_ROOT=./hyperon-miner PYTHONPATH=src \
   .venv/bin/python benchmarks/stage1_benchmark.py --docs 4 --min-support 2 \
-  --output-json docs/stage1_benchmark_results.json
+  --output-json /tmp/stage1_demo/stage1_benchmark_results.json
 
 # Optional cleanup of temporary demo artifacts
 rm -rf /tmp/stage1_demo
