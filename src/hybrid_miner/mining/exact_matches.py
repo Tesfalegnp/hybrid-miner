@@ -79,6 +79,14 @@ class _Support(_ArtifactModel):
     graph_sha256: str
     petta_revision: str
     miner_revision: str
+    discovery_depth: int | None = None
+    generator_strategy: str | None = None
+    generator_history: tuple[str, ...] | None = None
+    discovery_mode: Literal["frequent", "rare"] | None = None
+    exploration_reason: str | None = None
+    effective_min_support: int | None = Field(default=None, strict=True, ge=1)
+    config_digest: str | None = None
+    discovery_config: dict[str, object] | None = None
 
 
 class _Evidence(_ArtifactModel):
@@ -643,6 +651,27 @@ def recover_exact_matches(
         raw = sorted(queried.get(index, []))
         linked: list[dict[str, object]] = []
         excluded: list[dict[str, object]] = []
+        record_min_support = (
+            record.effective_min_support
+            if record.discovery_mode == "rare"
+            and record.effective_min_support is not None
+            else min_support
+        )
+        discovery_meta: dict[str, object] = {}
+        if record.discovery_depth is not None:
+            discovery_meta["discovery_depth"] = record.discovery_depth
+        if record.generator_strategy is not None:
+            discovery_meta["generator_strategy"] = record.generator_strategy
+        if record.generator_history is not None:
+            discovery_meta["generator_history"] = list(record.generator_history)
+        if record.discovery_mode is not None:
+            discovery_meta["discovery_mode"] = record.discovery_mode
+        if record.exploration_reason is not None:
+            discovery_meta["exploration_reason"] = record.exploration_reason
+        if record.config_digest is not None:
+            discovery_meta["config_digest"] = record.config_digest
+        if record.discovery_config is not None:
+            discovery_meta["discovery_config"] = record.discovery_config
         try:
             if len(raw) != record.support or len(set(raw)) != len(raw):
                 raise ValueError(
@@ -668,7 +697,7 @@ def recover_exact_matches(
                             "reason": str(error),
                         }
                     )
-            if len(linked) < min_support:
+            if len(linked) < record_min_support:
                 exclusion_notes: list[str] = []
                 if any(
                     "reuses a ground fact" in str(item["reason"]) for item in excluded
@@ -684,7 +713,8 @@ def recover_exact_matches(
                         "a binding that crosses source documents is excluded"
                     )
                 raise ValueError(
-                    f"qualifying support {len(linked)} is below minimum {min_support}"
+                    f"qualifying support {len(linked)} is below minimum "
+                    f"{record_min_support}"
                     + (f"; {'; '.join(exclusion_notes)}" if exclusion_notes else "")
                 )
         except ValueError as error:
@@ -696,25 +726,31 @@ def recover_exact_matches(
                     "qualifying_support": len(linked),
                     "excluded_bindings": excluded,
                     "support_policy": _SUPPORT_POLICY,
-                    "minimum_support": min_support,
+                    "minimum_support": record_min_support,
+                    **discovery_meta,
                 }
             )
             continue
         linked.sort(key=_binding_order)
+        distinct_documents = len(
+            {(str(item["corpus_id"]), str(item["document_id"])) for item in linked}
+        )
         accepted.append(
             {
                 "pattern": pattern,
                 "reported_support": record.support,
                 "qualifying_support": len(linked),
+                "distinct_document_support": distinct_documents,
                 "excluded_bindings": excluded,
                 "support_policy": _SUPPORT_POLICY,
-                "minimum_support": min_support,
+                "minimum_support": record_min_support,
                 "exact_bindings": linked,
                 "graph_sha256": graph_sha256,
                 "petta_revision": petta_revision,
                 "miner_revision": miner_revision,
                 "bundle_id": bundle.bundle_id,
                 "bundle_version": bundle.bundle_version,
+                **discovery_meta,
             }
         )
     output_path.parent.mkdir(parents=True, exist_ok=True)

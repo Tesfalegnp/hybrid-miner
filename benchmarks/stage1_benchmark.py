@@ -16,6 +16,12 @@ from hybrid_miner.mining.admitted_support import mine_admitted_support
 from hybrid_miner.mining.build_pattern_records import build_pattern_records
 from hybrid_miner.mining.canonicalize_patterns import canonicalize_pattern
 from hybrid_miner.mining.exact_matches import recover_exact_matches
+from hybrid_miner.mining.pattern_growth import (
+    BundleSpec,
+    RareExplorationConfig,
+    StructuredPatternProposal,
+)
+from hybrid_miner.mining.petta_runner import DiscoveryConfig
 from hybrid_miner.ontology import OntologyBundle
 
 
@@ -291,6 +297,9 @@ def run_benchmark(
                     "stopped_reason": summary.stopped_reason,
                     "candidates_generated": summary.candidates_generated,
                     "candidates_evaluated": summary.candidates_evaluated,
+                    "candidates_rejected_constraints": (
+                        summary.candidates_rejected_constraints
+                    ),
                     "unique_supported_patterns": len(admitted_run.mining.records),
                     "exact_accepted": exact_acc,
                     "exact_rejected": exact_rej,
@@ -345,6 +354,200 @@ def run_benchmark(
                 }
             )
 
+        # Multi-strategy (A-D) + rare exploration + determinism verification.
+        rare_doc = bundle.validate_document(
+            SemanticDocument.model_validate(
+                {
+                    "document_id": "doc-rare",
+                    "corpus_id": "stage1-bench",
+                    "source_text": "rareactor handled rareitem in rareevent.",
+                    "parser": {
+                        "model": "benchmark-fixture",
+                        "parser_version": "1",
+                        "prompt_version": "1",
+                        "ontology_versions": ["bench-v1"],
+                    },
+                    "entities": [
+                        {
+                            "id": "rareactor",
+                            "type": "Entity",
+                            "span": {"start": 0, "end": 9},
+                        },
+                        {
+                            "id": "rareevent",
+                            "type": "Event",
+                            "span": {"start": 30, "end": 39},
+                        },
+                        {
+                            "id": "rareitem",
+                            "type": "Item",
+                            "span": {"start": 18, "end": 26},
+                        },
+                    ],
+                    "assertions": [
+                        {
+                            "predicate": "Event",
+                            "arguments": ["rareevent"],
+                            "argument_types": ["Event"],
+                            "status": "extracted-hypothesis",
+                            "confidence": 0.95,
+                            "source_spans": [{"start": 30, "end": 39}],
+                        },
+                        {
+                            "predicate": "Agent",
+                            "arguments": ["rareevent", "rareactor"],
+                            "argument_types": ["Event", "Entity"],
+                            "status": "extracted-hypothesis",
+                            "confidence": 0.9,
+                            "source_spans": [{"start": 0, "end": 39}],
+                        },
+                        {
+                            "predicate": "Theme",
+                            "arguments": ["rareevent", "rareitem"],
+                            "argument_types": ["Event", "Item"],
+                            "status": "extracted-hypothesis",
+                            "confidence": 0.88,
+                            "source_spans": [{"start": 0, "end": 39}],
+                        },
+                        {
+                            "predicate": "ProvisionalRelation",
+                            "provisional_relation_id": "priority",
+                            "arguments": ["rareactor"],
+                            "argument_types": ["Entity"],
+                            "status": "extracted-hypothesis",
+                            "confidence": 0.92,
+                            "source_spans": [{"start": 0, "end": 9}],
+                        },
+                    ],
+                }
+            )
+        )
+        rare_source = root / "rare-documents.jsonl"
+        rare_source.write_text(
+            "".join(doc.canonical_json() + "\n" for doc in (*docs, rare_doc)),
+            encoding="utf-8",
+        )
+        r_atoms = root / "rare-facts.metta"
+        r_meta = root / "rare-metadata.metta"
+        r_prov = root / "rare-provenance.jsonl"
+        emit_petta(
+            bundle=bundle,
+            input_path=rare_source,
+            atoms_path=r_atoms,
+            metadata_path=r_meta,
+            provenance_path=r_prov,
+        )
+        multi_cfg = DiscoveryConfig(
+            min_support=min_support,
+            max_depth=1,
+            strategies=(
+                "seed_extension",
+                "motif_gluing",
+                "bundle_expansion",
+                "direct_proposal",
+            ),
+            bundles=(
+                BundleSpec(
+                    name="theme-item",
+                    clauses=("(Theme@bench-v1 $e $i)", "(Item@bench-v1 $i)"),
+                    depth_cost=1,
+                ),
+            ),
+            proposals=(
+                StructuredPatternProposal(
+                    proposal_id="valid-4clause",
+                    clauses=(
+                        ("Event@bench-v1", "$e"),
+                        ("Agent@bench-v1", "$e", "$a"),
+                        ("Theme@bench-v1", "$e", "$i"),
+                        ("Item@bench-v1", "$i"),
+                    ),
+                ),
+                StructuredPatternProposal(
+                    proposal_id="invalid-type-join",
+                    clauses=(("Person@bench-v1", "$x"), ("Item@bench-v1", "$x")),
+                ),
+            ),
+            allow_parallel_self_joins=False,
+            rare_exploration=RareExplorationConfig(
+                enabled=True,
+                min_rare_support=1,
+                policy="predicate_focus",
+                target_predicates=("ProvisionalRelation",),
+                max_rare_candidates=100,
+            ),
+        )
+        multi_outputs: list[tuple[bytes, bytes, bytes]] = []
+        multi_summary_data: dict[str, object] = {}
+        for idx in (1, 2):
+            m_dir = root / f"multi-{idx}"
+            m_dir.mkdir()
+            m_admitted = m_dir / "admitted.metta"
+            m_support = m_dir / "support.jsonl"
+            m_run = mine_admitted_support(
+                bundle=bundle,
+                documents_path=rare_source,
+                emitted_atoms_path=r_atoms,
+                metadata_path=r_meta,
+                provenance_path=r_prov,
+                petta_root=petta_root,
+                miner_root=miner_root,
+                admitted_atoms_path=m_admitted,
+                quarantine_path=m_dir / "quarantine.jsonl",
+                support_path=m_support,
+                config=multi_cfg,
+            )
+            m_exact = m_dir / "exact.jsonl"
+            m_acc, m_rej = recover_exact_matches(
+                bundle=bundle,
+                documents_path=rare_source,
+                atoms_path=m_admitted,
+                provenance_path=r_prov,
+                admission_path=m_run.admission.admission_path,
+                support_path=m_support,
+                petta_root=petta_root,
+                miner_root=miner_root,
+                output_path=m_exact,
+                rejected_path=m_dir / "exact-rejected.jsonl",
+                min_support=min_support,
+            )
+            m_records = m_dir / "records.jsonl"
+            r_acc, r_rej = build_pattern_records(
+                bundle=bundle,
+                documents_path=rare_source,
+                atoms_path=m_admitted,
+                provenance_path=r_prov,
+                admission_path=m_run.admission.admission_path,
+                exact_path=m_exact,
+                output_path=m_records,
+                rejected_path=m_dir / "records-rejected.jsonl",
+            )
+            assert r_acc == m_acc and r_rej == 0
+            multi_outputs.append(
+                (m_support.read_bytes(), m_exact.read_bytes(), m_records.read_bytes())
+            )
+            if idx == 1:
+                ms = m_run.mining.summary
+                assert ms is not None
+                multi_summary_data = {
+                    "strategies_used": list(ms.strategies_used),
+                    "candidates_evaluated": ms.candidates_evaluated,
+                    "candidates_rejected_constraints": (
+                        ms.candidates_rejected_constraints
+                    ),
+                    "candidates_skipped_duplicate": ms.candidates_skipped_duplicate,
+                    "rejected_proposals": list(ms.rejected_proposals),
+                    "rare_candidates_accepted": ms.rare_candidates_accepted,
+                    "unique_supported_patterns": len(m_run.mining.records),
+                    "exact_accepted": m_acc,
+                    "exact_rejected": m_rej,
+                    "records_built": r_acc,
+                    "elapsed_seconds": round(ms.elapsed_seconds, 3),
+                }
+        deterministic = multi_outputs[0] == multi_outputs[1]
+        assert deterministic
+        multi_summary_data["deterministic_rerun"] = deterministic
+
     return {
         "documents": doc_count,
         "facts": doc_count * 5,
@@ -352,6 +555,7 @@ def run_benchmark(
         "canonicalization_scaling": benchmark_canonicalization(),
         "depth_comparison": depth_runs,
         "budget_controls": budget_runs,
+        "multi_strategy_and_rare": multi_summary_data,
     }
 
 

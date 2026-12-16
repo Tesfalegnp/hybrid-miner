@@ -78,14 +78,39 @@ def _collect_variables(expression: Expression, out: set[str]) -> None:
         out.add(expression)
 
 
+def _flatten_conjunction(expression: Expression) -> tuple[Expression, ...]:
+    """Flatten associative ``(, ...)`` conjunctions into atomic clauses."""
+
+    if not isinstance(expression, tuple) or not expression:
+        raise ValueError("pattern must contain a non-empty PeTTa expression")
+    if expression[0] != ",":
+        return (expression,)
+    if len(expression) < 2:
+        raise ValueError("conjunction pattern must contain at least one clause")
+    clauses: list[Expression] = []
+    for item in expression[1:]:
+        clauses.extend(_flatten_conjunction(item))
+    return tuple(clauses)
+
+
 def canonicalize_clauses(clauses: Sequence[Expression]) -> str:
     """Return the exact lexicographically minimal canonical conjunction string.
 
-    Uses prefix-monotonic branch-and-bound over alpha-normalized clause
-    extensions with exact duplicate-clause and private-variable symmetry
-    pruning, avoiding factorial blowup while remaining order-invariant for
-    arbitrary clause counts.
+    Scope and complexity:
+    - Normalizes variable names (alpha-equivalence) and commutative clause order
+      over flat or nested ``(, ...)`` conjunctions.
+    - Uses prefix-monotonic branch-and-bound over alpha-normalized clause
+      extensions with exact duplicate-clause and private-variable symmetry
+      pruning.
+    - Scales cleanly beyond 6 clauses on typical chains, stars, and sparse
+      graphs; worst-case branching remains exponential on highly symmetric
+      dense structures with many intertwined unmapped variables.
     """
+
+    flattened: list[Expression] = []
+    for clause in clauses:
+        flattened.extend(_flatten_conjunction(clause))
+    clauses = flattened
 
     count = len(clauses)
     if count == 0:
@@ -187,7 +212,7 @@ def canonicalize_clauses(clauses: Sequence[Expression]) -> str:
 
 
 def canonicalize_pattern(pattern: str) -> str:
-    """Normalize variable names and commutative top-level conjunction order."""
+    """Normalize variable names and commutative (flat or nested) conjunction order."""
 
     tokens = _TOKEN.findall(pattern)
     expression, end = _parse(tokens, 0)
@@ -196,4 +221,4 @@ def canonicalize_pattern(pattern: str) -> str:
     if expression[0] != ",":
         rendered, _ = _alpha_normalize_with_map(expression, {})
         return rendered
-    return canonicalize_clauses(expression[1:])
+    return canonicalize_clauses(_flatten_conjunction(expression))

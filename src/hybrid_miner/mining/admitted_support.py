@@ -7,13 +7,17 @@ import subprocess
 import sys
 import threading
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hybrid_miner.ingestion.petta_gate import GateResult, gate_emitted_facts
+from hybrid_miner.mining.pattern_growth import PredicateSpec
+from hybrid_miner.mining.pattern_predicates import pattern_predicates
 from hybrid_miner.mining.petta_runner import (
     DiscoveryConfig,
     MiningRun,
+    add_discovery_cli_arguments,
+    discovery_config_from_cli_args,
     mine_support,
     write_discovery_summary,
     write_support_jsonl,
@@ -30,6 +34,29 @@ class AdmittedSupportRun:
     admission: GateResult
     mining: MiningRun
     support_path: Path
+
+
+def predicate_specs_from_bundle(bundle: OntologyBundle) -> tuple[PredicateSpec, ...]:
+    """Compile pre-evaluation structural/type specs from an OntologyBundle."""
+
+    heads = pattern_predicates(bundle)
+    signatures = bundle.signatures()
+    specs: list[PredicateSpec] = []
+    for head, predicate in sorted(heads.items()):
+        if predicate.rule:
+            specs.append(PredicateSpec(head=head, is_rule=True))
+        elif predicate.provisional:
+            specs.append(PredicateSpec(head=head, provisional=True))
+        else:
+            sig = signatures[predicate.name]
+            specs.append(
+                PredicateSpec(
+                    head=head,
+                    argument_types=tuple(tuple(sorted(pos)) for pos in sig),
+                    arity=len(sig),
+                )
+            )
+    return tuple(specs)
 
 
 def mine_admitted_support(
@@ -73,6 +100,9 @@ def mine_admitted_support(
             max_memory_mb=max_memory_mb,
         )
     )
+    if not cfg.predicate_specs:
+        cfg = replace(cfg, predicate_specs=predicate_specs_from_bundle(bundle))
+
     manifest = (
         Path(admission_path)
         if admission_path is not None
@@ -126,6 +156,7 @@ def mine_admitted_support(
         max_candidates=cfg.max_candidates,
         time_budget_seconds=cfg.time_budget_seconds,
         max_memory_mb=cfg.max_memory_mb,
+        config=cfg,
         cancel_event=cancel_event,
         swipl=swipl,
         timeout_seconds=timeout_seconds,
@@ -151,15 +182,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--admitted-output", type=Path, required=True)
     parser.add_argument("--quarantine-output", type=Path, required=True)
     parser.add_argument("--support-output", type=Path, required=True)
-    parser.add_argument("--min-support", type=int, default=2)
-    parser.add_argument("--max-depth", type=int, default=0)
-    parser.add_argument("--max-candidates", type=int)
-    parser.add_argument("--time-budget-seconds", type=float)
-    parser.add_argument("--max-memory-mb", type=int)
+    add_discovery_cli_arguments(parser)
     parser.add_argument("--summary-output", type=Path)
     parser.add_argument("--swipl", default="swipl")
     options = parser.parse_args(argv)
     try:
+        config = discovery_config_from_cli_args(options)
         result = mine_admitted_support(
             bundle=OntologyBundle.load_json(options.bundle),
             documents_path=options.documents,
@@ -172,11 +200,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             admitted_atoms_path=options.admitted_output,
             quarantine_path=options.quarantine_output,
             support_path=options.support_output,
-            min_support=options.min_support,
-            max_depth=options.max_depth,
-            max_candidates=options.max_candidates,
-            time_budget_seconds=options.time_budget_seconds,
-            max_memory_mb=options.max_memory_mb,
+            config=config,
             summary_path=options.summary_output,
             swipl=options.swipl,
         )
@@ -198,6 +222,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"stopped_reason={result.mining.summary.stopped_reason}, "
             f"evaluated={result.mining.summary.candidates_evaluated}, "
             f"rejected_support={result.mining.summary.candidates_rejected_support}, "
+            f"rejected_constraints="
+            f"{result.mining.summary.candidates_rejected_constraints}, "
             f"skipped_budget={result.mining.summary.candidates_skipped_budget}"
         )
     print(

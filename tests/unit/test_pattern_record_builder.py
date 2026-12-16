@@ -6,6 +6,7 @@ from copy import deepcopy
 
 import pytest
 
+from hybrid_miner.contracts import PatternRecord
 from hybrid_miner.contracts.semantic_document import SemanticDocument
 from hybrid_miner.emission.emit_petta import emit_petta
 from hybrid_miner.emission.symbols import entity_symbol, fact_head
@@ -522,3 +523,132 @@ def test_modal_record_keeps_its_head_and_counts(
             evidence=evidence,
             graph_sha256=digest,
         )
+
+
+def test_preserves_discovery_metadata_and_actual_depth_without_clause_inference(
+    tmp_path,
+) -> None:
+    bundle = OntologyBundle.model_validate(
+        {
+            "contract_version": "ontology-bundle-v1",
+            "bundle_id": "meta-test",
+            "bundle_version": "1",
+            "ontology_versions": ["upper-v1"],
+            "types": ["Event", "Entity"],
+            "predicates": [
+                {
+                    "name": "Event",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Event"]],
+                },
+                {
+                    "name": "Agent",
+                    "ontology_version": "upper-v1",
+                    "argument_types": [["Event"], ["Entity"]],
+                },
+            ],
+        }
+    )
+    document = SemanticDocument.model_validate(
+        {
+            "document_id": "doc-1",
+            "corpus_id": "corpus-1",
+            "source_text": "Nora sang.",
+            "parser": {
+                "model": "teacher",
+                "parser_version": "parser-v1",
+                "prompt_version": "prompt-v1",
+                "ontology_versions": ["upper-v1"],
+            },
+            "entities": [
+                {"id": "nora", "type": "Entity", "span": {"start": 0, "end": 4}},
+                {"id": "singing", "type": "Event", "span": {"start": 5, "end": 9}},
+            ],
+            "assertions": [
+                {
+                    "predicate": "Event",
+                    "arguments": ["singing"],
+                    "argument_types": ["Event"],
+                    "status": "extracted-hypothesis",
+                    "confidence": 0.95,
+                    "source_spans": [{"start": 5, "end": 9}],
+                },
+                {
+                    "predicate": "Agent",
+                    "arguments": ["singing", "nora"],
+                    "argument_types": ["Event", "Entity"],
+                    "status": "extracted-hypothesis",
+                    "confidence": 0.9,
+                    "source_spans": [{"start": 0, "end": 9}],
+                },
+            ],
+        }
+    )
+    source = tmp_path / "documents.jsonl"
+    source.write_text(document.canonical_json() + "\n", encoding="utf-8")
+    atoms = tmp_path / "facts.metta"
+    provenance = tmp_path / "provenance.jsonl"
+    emit_petta(
+        bundle=bundle,
+        input_path=source,
+        atoms_path=atoms,
+        metadata_path=tmp_path / "metadata.metta",
+        provenance_path=provenance,
+    )
+    facts = _facts(atoms)
+    documents = _documents(source, bundle)
+    evidence = _evidence_index(provenance, facts, documents, bundle)
+    pattern = "(, (Agent@upper-v1 $v0 $v1) (Event@upper-v1 $v0))"
+    clauses, variables = _pattern_clauses(pattern, bundle)
+    binding = _linked_binding(
+        clauses,
+        variables,
+        (
+            entity_symbol("corpus-1", "doc-1", "singing"),
+            entity_symbol("corpus-1", "doc-1", "nora"),
+        ),
+        facts=facts,
+        evidence=evidence,
+        documents=documents,
+    )
+    digest = hashlib.sha256(atoms.read_bytes()).hexdigest()
+    row = {
+        "pattern": pattern,
+        "exact_bindings": [binding],
+        "reported_support": 1,
+        "qualifying_support": 1,
+        "distinct_document_support": 1,
+        "excluded_bindings": [],
+        "minimum_support": 1,
+        "support_policy": "distinct-ground-facts-v1",
+        "bundle_id": "meta-test",
+        "bundle_version": "1",
+        "graph_sha256": digest,
+        "miner_revision": "miner-rev",
+        "petta_revision": "petta-rev",
+        "discovery_depth": 0,
+        "generator_strategy": "direct_proposal",
+        "generator_history": ["direct_proposal:p-1"],
+        "discovery_mode": "rare",
+        "exploration_reason": "task_relevance:Agent",
+        "config_digest": "cfg-abc",
+        "discovery_config": {"min_support": 2, "strategies": ["direct_proposal"]},
+    }
+    record = _record(
+        row,
+        bundle=bundle,
+        facts=facts,
+        documents=documents,
+        evidence=evidence,
+        graph_sha256=digest,
+    )
+    assert record.generator_history == ("direct_proposal:p-1",)
+    assert record.discovery_metadata is not None
+    assert record.discovery_metadata["discovery_depth"] == 0
+    assert record.discovery_metadata["generator_strategy"] == "direct_proposal"
+    assert record.discovery_metadata["discovery_mode"] == "rare"
+    assert record.discovery_metadata["exploration_reason"] == "task_relevance:Agent"
+    assert record.discovery_metadata["distinct_document_support"] == 1
+    assert record.discovery_metadata["config_digest"] == "cfg-abc"
+    assert record.discovery_metadata["evidence_validation_status"] == "verified"
+    assert PatternRecord.from_canonical_json(record.to_canonical_json()) == record

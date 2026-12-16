@@ -9,7 +9,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from hybrid_miner.mining.petta_runner import (
-    DiscoveryConfig,
+    add_discovery_cli_arguments,
+    discovery_config_from_cli_args,
     mine_support,
     write_discovery_summary,
     write_support_jsonl,
@@ -21,9 +22,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m hybrid_miner.mining",
         description=(
             "Mine a standalone MeTTa fact graph using the pinned Hyperon Miner "
-            "baseline with configurable conjunction-expansion depth (default 0) "
-            "and resource budgets. No ontology bundle or parser provenance is "
-            "required; results do not attest semantic admission."
+            "baseline with configurable growth strategies, constraints, rare "
+            "exploration, and resource budgets. No ontology bundle or parser "
+            "provenance is required; results do not attest semantic admission."
         ),
     )
     arguments.add_argument(
@@ -32,27 +33,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments.add_argument("--petta-root", type=Path, required=True)
     arguments.add_argument("--miner-root", type=Path, required=True)
     arguments.add_argument("--output", type=Path, required=True)
-    arguments.add_argument("--min-support", type=int, default=2)
-    arguments.add_argument(
-        "--max-depth",
-        type=int,
-        default=0,
-        help="conjunction-expansion depth (0 = 2 clauses, d = up to d+2 clauses)",
-    )
-    arguments.add_argument("--max-candidates", type=int)
-    arguments.add_argument("--time-budget-seconds", type=float)
-    arguments.add_argument("--max-memory-mb", type=int)
+    add_discovery_cli_arguments(arguments)
     arguments.add_argument("--summary-output", type=Path)
     arguments.add_argument("--swipl", default="swipl")
     options = arguments.parse_args(argv)
     try:
-        config = DiscoveryConfig(
-            min_support=options.min_support,
-            max_depth=options.max_depth,
-            max_candidates=options.max_candidates,
-            time_budget_seconds=options.time_budget_seconds,
-            max_memory_mb=options.max_memory_mb,
-        )
+        config = discovery_config_from_cli_args(options)
         run = mine_support(
             atoms_path=options.atoms,
             petta_root=options.petta_root,
@@ -74,6 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"stopped_reason={run.summary.stopped_reason}, "
             f"evaluated={run.summary.candidates_evaluated}, "
             f"rejected_support={run.summary.candidates_rejected_support}, "
+            f"rejected_constraints={run.summary.candidates_rejected_constraints}, "
             f"skipped_budget={run.summary.candidates_skipped_budget}"
         )
     print(f"Graph SHA-256: {run.graph_sha256}")

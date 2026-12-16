@@ -1214,10 +1214,13 @@ def test_real_petta_depth_one_to_three_discovery(tmp_path: Path) -> None:
                 and r.generator_history
                 == (
                     "hyperon-miner:depth-zero",
-                    "hyperon-miner:depth-1",
-                    "hyperon-miner:depth-2",
-                    "hyperon-miner:depth-3",
+                    "seed_extension:depth-1",
+                    "seed_extension:depth-2",
+                    "seed_extension:depth-3",
                 )
+                and r.discovery_metadata is not None
+                and r.discovery_metadata["discovery_depth"] == 3
+                and r.discovery_metadata["generator_strategy"] == "seed_extension"
                 for r in records
             )
 
@@ -1384,8 +1387,7 @@ def test_real_petta_mixed_intra_and_cross_document_bindings_survive(
     shared = next(
         row
         for row in exact_rows
-        if row["pattern"].count("ProvisionalRelation@") == 2
-        and "$v0" in row["pattern"]
+        if row["pattern"].count("ProvisionalRelation@") == 2 and "$v0" in row["pattern"]
     )
     assert shared["qualifying_support"] == 4
     assert any(

@@ -328,6 +328,66 @@ def _record(
         variable: next(iter(allowed)) if len(allowed) == 1 else tuple(sorted(allowed))
         for variable, allowed in permitted_types.items()
     }
+    raw_history = row.get("generator_history")
+    if (
+        isinstance(raw_history, list)
+        and raw_history
+        and all(isinstance(item, str) and item.strip() for item in raw_history)
+    ):
+        # Preserve actual discovery provenance rather than inferring from clause count.
+        generator_history = tuple(dict.fromkeys(item.strip() for item in raw_history))
+    else:
+        generator_history = (
+            "hyperon-miner:depth-zero",
+            *(
+                f"hyperon-miner:depth-{step}"
+                for step in range(1, max(1, len(clauses) - 1))
+            ),
+        )
+
+    discovery_depth = row.get("discovery_depth")
+    if isinstance(discovery_depth, bool) or not isinstance(discovery_depth, int):
+        discovery_depth = None
+    generator_strategy = row.get("generator_strategy")
+    if not isinstance(generator_strategy, str) or not generator_strategy.strip():
+        generator_strategy = None
+    discovery_mode = row.get("discovery_mode")
+    if discovery_mode not in ("frequent", "rare"):
+        discovery_mode = "frequent"
+    exploration_reason = row.get("exploration_reason")
+    if not isinstance(exploration_reason, str) or not exploration_reason.strip():
+        exploration_reason = None
+    config_digest = row.get("config_digest")
+    if not isinstance(config_digest, str) or not config_digest.strip():
+        config_digest = None
+    discovery_config = row.get("discovery_config")
+    if not isinstance(discovery_config, dict):
+        discovery_config = None
+    distinct_doc_support = row.get("distinct_document_support")
+    if isinstance(distinct_doc_support, bool) or not isinstance(
+        distinct_doc_support, int
+    ):
+        distinct_doc_support = len(source_ids)
+
+    discovery_metadata: dict[str, object] = {
+        "discovery_mode": discovery_mode,
+        "distinct_document_support": distinct_doc_support,
+        "qualifying_support": len(bindings),
+        "evidence_validation_status": "verified",
+    }
+    if isinstance(reported_support, int) and not isinstance(reported_support, bool):
+        discovery_metadata["raw_support"] = reported_support
+    if discovery_depth is not None:
+        discovery_metadata["discovery_depth"] = discovery_depth
+    if generator_strategy is not None:
+        discovery_metadata["generator_strategy"] = generator_strategy
+    if exploration_reason is not None:
+        discovery_metadata["exploration_reason"] = exploration_reason
+    if config_digest is not None:
+        discovery_metadata["config_digest"] = config_digest
+    if discovery_config is not None:
+        discovery_metadata["discovery_config"] = discovery_config
+
     record = PatternRecord(
         contract_version="pattern-record-v1",
         id=_pattern_id(bundle, pattern),
@@ -354,13 +414,7 @@ def _record(
                 next(iter(model_revisions)) if len(model_revisions) == 1 else None
             ),
         ),
-        generator_history=(
-            "hyperon-miner:depth-zero",
-            *(
-                f"hyperon-miner:depth-{step}"
-                for step in range(1, max(1, len(clauses) - 1))
-            ),
-        ),
+        generator_history=generator_history,
         cheap_features={
             "clause_count": len(clauses),
             "variable_count": len(variables),
@@ -409,12 +463,30 @@ def _record(
             "qualified_pattern": pattern,
             "graph_sha256": row["graph_sha256"],
             "petta_revision": petta_revision,
+            "distinct_document_support": distinct_doc_support,
+            "discovery_mode": discovery_mode,
+            **(
+                {"discovery_depth": discovery_depth}
+                if discovery_depth is not None
+                else {}
+            ),
+            **(
+                {"generator_strategy": generator_strategy}
+                if generator_strategy is not None
+                else {}
+            ),
+            **(
+                {"exploration_reason": exploration_reason}
+                if exploration_reason is not None
+                else {}
+            ),
         },
         controller_prediction=None,
         controller_uncertainty=None,
         causal_statistics=None,
         runtime_cost=None,
         status="candidate",
+        discovery_metadata=discovery_metadata,
     )
     return validate_extraction_pattern_record(record)
 

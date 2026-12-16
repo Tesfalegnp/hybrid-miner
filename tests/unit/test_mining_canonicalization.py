@@ -1,10 +1,12 @@
 """Canonical forms for candidate patterns returned by PeTTa."""
 
+import itertools
 import random
 
 import pytest
 
 from hybrid_miner.mining.canonicalize_patterns import (
+    _alpha_normalize_with_map,
     canonicalize_clauses,
     canonicalize_pattern,
     parse_expression,
@@ -75,8 +77,11 @@ def test_canonicalizes_more_than_six_clauses_deterministically() -> None:
         permuted = list(clauses)
         rng.shuffle(permuted)
         renamed = (
-            "(, " + " ".join(permuted) + ")"
-        ).replace("$e", "$x9").replace("$a", "$x3").replace("$loc", "$x11")
+            ("(, " + " ".join(permuted) + ")")
+            .replace("$e", "$x9")
+            .replace("$a", "$x3")
+            .replace("$loc", "$x11")
+        )
         assert canonicalize_pattern(renamed) == expected
 
     # Symmetric 10-clause chain and 12-clause star also scale and stay invariant.
@@ -112,3 +117,65 @@ def test_preserves_ontology_version_in_pattern_identity() -> None:
 def test_rejects_incomplete_patterns(pattern: str) -> None:
     with pytest.raises(ValueError):
         canonicalize_pattern(pattern)
+
+
+def _brute_force_canonical(clauses_src: list[str]) -> str:
+    parsed = [parse_expression(item) for item in clauses_src]
+    best: list[str] | None = None
+    for perm in itertools.permutations(parsed):
+        var_map: dict[str, str] = {}
+        rendered: list[str] = []
+        for clause in perm:
+            text, var_map = _alpha_normalize_with_map(clause, var_map)
+            rendered.append(text)
+        if best is None or rendered < best:
+            best = rendered
+    assert best is not None
+    return "(, " + " ".join(best) + ")"
+
+
+def test_matches_brute_force_reference_across_topologies() -> None:
+    structures = [
+        # Chain
+        ["(Edge $a $b)", "(Edge $b $c)", "(Edge $c $d)", "(Edge $d $e)"],
+        # Star with duplicate predicate heads
+        ["(Rel $hub $x)", "(Rel $hub $y)", "(Rel $hub $z)", "(Hub $hub)"],
+        # 4-cycle
+        ["(Link $a $b)", "(Link $b $c)", "(Link $c $d)", "(Link $d $a)"],
+        # Symmetric triangle + mixed sharing
+        [
+            "(P $a $b)",
+            "(P $b $c)",
+            "(P $c $a)",
+            "(Tag $a)",
+            "(Tag $b)",
+        ],
+        # Duplicate predicates with mixed self-loops
+        ["(Loop $x $x)", "(Loop $x $y)", "(Loop $y $x)", "(Node $x)"],
+    ]
+    rng = random.Random(42)
+    for clauses in structures:
+        expected = _brute_force_canonical(clauses)
+        assert canonicalize_pattern("(, " + " ".join(clauses) + ")") == expected
+        for _ in range(4):
+            shuffled = list(clauses)
+            rng.shuffle(shuffled)
+            renamed = [
+                c.replace("$a", "$r1")
+                .replace("$b", "$r2")
+                .replace("$c", "$r3")
+                .replace("$d", "$r4")
+                .replace("$e", "$r5")
+                .replace("$hub", "$center")
+                .replace("$x", "$u0")
+                .replace("$y", "$u1")
+                .replace("$z", "$u2")
+                for c in shuffled
+            ]
+            assert canonicalize_pattern("(, " + " ".join(renamed) + ")") == expected
+
+
+def test_flattens_nested_conjunctions_deterministically() -> None:
+    flat = "(, (Agent@v1 $e $a) (Event@v1 $e) (Theme@v1 $e $t))"
+    nested = "(, (, (Theme@v1 $z $w) (Event@v1 $z)) (Agent@v1 $z $q))"
+    assert canonicalize_pattern(nested) == canonicalize_pattern(flat)

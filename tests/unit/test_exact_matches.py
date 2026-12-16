@@ -403,9 +403,7 @@ def test_excludes_cross_document_bindings_while_preserving_intra_document_eviden
         entity_symbol("corpus-1", "doc-2", name) for name in ("c1", "d1", "d2")
     )
     # 4 valid intra-document bindings + 5 invalid cross-document bindings = 9 total
-    all_bindings = [
-        (p, q) for p in (a1, a2, c1) for q in (b1, d1, d2)
-    ]
+    all_bindings = [(p, q) for p in (a1, a2, c1) for q in (b1, d1, d2)]
     pattern = "(, (P@upper-v1 $v0) (Q@upper-v1 $v1))"
     support = tmp_path / "support.jsonl"
     support.write_text(
@@ -571,3 +569,75 @@ def test_linked_binding_rejects_missing_evidence_and_missing_document(
             evidence=evidence,
             documents={},
         )
+
+
+def test_rare_pattern_still_enforces_exact_cross_document_exclusion(
+    tmp_path, monkeypatch
+) -> None:
+    bundle = _bundle()
+    doc1 = _document()
+    doc2_data = doc1.model_dump(mode="json")
+    doc2_data["document_id"] = "doc-2"
+    source = tmp_path / "documents.jsonl"
+    source.write_text(
+        doc1.canonical_json()
+        + "\n"
+        + SemanticDocument.model_validate(doc2_data).canonical_json()
+        + "\n",
+        encoding="utf-8",
+    )
+    atoms = tmp_path / "facts.metta"
+    provenance = tmp_path / "provenance.jsonl"
+    emit_petta(
+        bundle=bundle,
+        input_path=source,
+        atoms_path=atoms,
+        metadata_path=tmp_path / "metadata.metta",
+        provenance_path=provenance,
+    )
+    e1 = entity_symbol("corpus-1", "doc-1", "singing")
+    e2 = entity_symbol("corpus-1", "doc-2", "singing")
+    n2 = entity_symbol("corpus-1", "doc-2", "nora")
+    pattern = "(, (Agent@upper-v1 $v0 $v1) (Event@upper-v1 $v2))"
+    support = tmp_path / "support.jsonl"
+    support.write_text(
+        json.dumps(
+            {
+                "pattern": pattern,
+                "support": 1,
+                "graph_sha256": hashlib.sha256(atoms.read_bytes()).hexdigest(),
+                "petta_revision": "runtime",
+                "miner_revision": "runtime",
+                "discovery_mode": "rare",
+                "effective_min_support": 1,
+                "exploration_reason": "structural_novelty:clauses=2",
+                "discovery_depth": 0,
+                "generator_strategy": "seed_extension",
+                "generator_history": ["hyperon-miner:depth-zero"],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(exact_matches, "_revision", lambda _root: "runtime")
+    monkeypatch.setattr(
+        exact_matches, "_query_bindings", lambda *a, **kw: {0: [(e2, n2, e1)]}
+    )
+
+    out, rej = tmp_path / "exact.jsonl", tmp_path / "rejected.jsonl"
+    assert exact_matches.recover_exact_matches(
+        bundle=bundle,
+        documents_path=source,
+        atoms_path=atoms,
+        provenance_path=provenance,
+        support_path=support,
+        petta_root=tmp_path,
+        miner_root=tmp_path,
+        output_path=out,
+        rejected_path=rej,
+        min_support=2,
+    ) == (0, 1)
+    row = json.loads(rej.read_text(encoding="utf-8"))
+    assert row["discovery_mode"] == "rare"
+    assert row["qualifying_support"] == 0
+    assert "crosses source documents" in row["reason"]

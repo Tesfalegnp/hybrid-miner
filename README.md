@@ -96,40 +96,58 @@ python -m hybrid_miner.mining --atoms purchases.metta --petta-root ../PeTTa --mi
 
 The output should include `(, (Product $v0) (Purchased $v1 $v0))` with support
 `2`; other patterns may appear. Each JSONL row contains `pattern`, `support`,
-`graph_sha256`, `petta_revision`, and `miner_revision`.
+`discovery_depth`, `generator_strategy`, `generator_history`, `discovery_mode`,
+`graph_sha256`, `petta_revision`, `miner_revision`, and (when configured)
+`config_digest`, `discovery_config`, `effective_min_support`, and
+`exploration_reason`.
 
-To run deeper discovery with resource budgets and persist an execution summary:
+To run deeper discovery with resource budgets, multi-strategy growth, and an
+execution summary:
 
 ```sh
-python -m hybrid_miner.mining --atoms purchases.metta --petta-root ../PeTTa --miner-root ./hyperon-miner --output purchases.d2.support.jsonl --min-support 2 --max-depth 2 --max-candidates 200 --time-budget-seconds 60 --summary-output purchases.d2.summary.json
+python -m hybrid_miner.mining --atoms purchases.metta --petta-root ../PeTTa --miner-root ./hyperon-miner --output purchases.d2.support.jsonl --min-support 2 --max-depth 2 --strategies seed_extension,motif_gluing --disallow-parallel-self-joins --max-candidates 200 --time-budget-seconds 60 --summary-output purchases.d2.summary.json
 ```
 
 Use fresh output paths for every workflow; existing artifacts are not
 overwritten. MeTTa imports can execute code, so run only trusted graph files.
-Raw support counts matching variable bindings, not distinct documents or
-independently verified evidence.
+Raw support counts matching variable-assignment tuples, not distinct documents,
+distinct facts, or independently verified evidence.
 
-### Discovery depth semantics and budgets
+### Discovery strategies, constraints, rare exploration, and budgets
 
 Both `hybrid_miner.mining` and `hybrid_miner.mining.admitted_support` expose
 `DiscoveryConfig` / CLI options:
 
-- `--max-depth` (default `0`): cumulative conjunction-expansion depth following
-  upstream Hyperon Miner semantics:
-  - `0`: runs the pinned upstream depth-zero baseline (one conjunction expansion
-    from 1-clause seeds, producing 2-clause patterns).
-  - `d >= 1`: retains depth-0..`d` patterns up to `d + 2` clauses (for example,
-    `max-depth 1` up to 3 clauses, `max-depth 2` up to 4 clauses, `max-depth 3`
-    up to 5 clauses) by iteratively expanding canonical frontier patterns with
-    linked 1-clause seeds and verifying exact PeTTa support `>= min_support`.
+- `--max-depth` (default `0`): cumulative conjunction-expansion depth (`0` =
+  depth-zero baseline; `d >= 1` retains depths `0..d` across enabled strategies).
+- `--strategies`: comma-separated pattern-growth mechanisms from
+  `seed_extension`, `motif_gluing`, `bundle_expansion`, and `direct_proposal`
+  (default: `seed_extension`).
+- `--max-pattern-size`, `--allowed-predicates`, `--unknown-type-policy`
+  (`allow` | `reject`), `--disallow-variable-reuse`, `--allow-disconnected`,
+  `--allow-duplicate-clauses`, `--disallow-self-joins`,
+  `--disallow-parallel-self-joins`: structural and type constraints enforced
+  before PeTTa evaluation (`mine_admitted_support` also compiles `PredicateSpec`
+  signatures directly from the supplied `OntologyBundle`).
+- `--expansion-bundles-json` / `--proposals-json`: JSON inputs for explicit
+  `BundleSpec`s and `StructuredPatternProposal`s.
+- `--rare-explore`, `--rare-min-support`, `--rare-policy` (`structural_novelty`,
+  `predicate_focus`, `motif_uniqueness`, `task_relevance`, `combined`,
+  `support_band`), `--rare-target-predicates`, `--rare-min-clauses`,
+  `--rare-min-distinct-predicates`, `--rare-max-candidates`,
+  `--rare-time-budget-seconds`: opt-in controlled rare-pattern exploration that
+  preserves ordinary `min_support` semantics and still enforces exact evidence
+  validation.
 - `--max-candidates`: caps total unique canonical candidates generated/evaluated
   across the run; deterministic under sorted frontier ordering.
 - `--time-budget-seconds`: wall-clock discovery budget across mining and PeTTa
   support checks.
-- `--max-memory-mb`: sets SWI-Prolog `--stack_limit` and bounds Python RSS.
+- `--max-memory-mb`: sets SWI-Prolog `--stack_limit` and monitors best-effort
+  Python + child-process-tree RSS via `/proc/<pid>/statm` (not an OS cgroup cap).
 - `--summary-output`: writes a JSON `DiscoverySummary` recording
-  `depth_reached`, `completed`, `stopped_reason`, candidate/rejection/budget
-  counts, `elapsed_seconds`, and `peak_rss_mb`.
+  `depth_reached`, `completed`, `stopped_reason`, candidate/constraint/rare
+  rejection counts, `strategies_used`, `config_digest`, `child_processes_terminated`,
+  `elapsed_seconds`, and `peak_rss_mb`.
 
 ## Source-grounded document workflow
 
@@ -321,21 +339,26 @@ input features used to predict that endpoint.
 
 ## Current limits
 
-Stage 1 supports configurable cumulative depth (`--max-depth`), scalable
-branch-and-bound canonicalization beyond 6 clauses, per-binding cross-document
-exclusion, and deterministic resource budgets (`--max-candidates`,
-`--time-budget-seconds`, `--max-memory-mb`, cancellation, and
-`DiscoverySummary` reporting). Higher-depth self-join combinations (e.g.,
-repeated predicates on the same entity) are still filtered downstream under
-`distinct-ground-facts-v1` rather than pruned inside PeTTa. Learned search
-controllers (SVM/STLM), Transformer integration, causal usefulness evaluation,
-rule execution, candidate approval, embedding, and indexing remain unimplemented
-(later stages). PeTTa mining and exact verification require the pinned
-`PeTTa` (`ebdb51168135f7fdf68c59acf7521a1b85c19ba0`) and `./hyperon-miner`
+Stage 1 supports configurable cumulative depth (`--max-depth`), multi-strategy
+pattern growth (`seed_extension`, `motif_gluing`, `bundle_expansion`,
+`direct_proposal`), pre-PeTTa predicate/type/self-join filtering, controlled
+opt-in rare-pattern exploration (`--rare-explore`), scalable branch-and-bound
+canonicalization beyond 6 clauses (flat and nested conjunctions; worst-case
+exponential on dense symmetric structures), per-binding cross-document
+exclusion, `PatternRecord.discovery_metadata` retention, and deterministic
+resource budgets (`--max-candidates`, `--time-budget-seconds`, `--max-memory-mb`
+best-effort process-tree RSS polling + `--stack_limit`, cancellation, and
+`DiscoverySummary` reporting). Learned Stage 2–4 capabilities (SVM/STLM search
+controllers, Transformer integration, causal usefulness evaluation, rule
+execution, candidate approval, embedding, and indexing) remain unimplemented.
+PeTTa mining and exact verification require the pinned `PeTTa`
+(`ebdb51168135f7fdf68c59acf7521a1b85c19ba0`) and `./hyperon-miner`
 (`e955479bca1603597529d175cc22ac1583c67e15`) revisions with SWI-Prolog and SciPy.
 
 Implementation references: [document contracts](src/hybrid_miner/contracts/semantic_document.py),
+[pattern contracts](src/hybrid_miner/contracts/pattern_record.py),
 [ontology validation](src/hybrid_miner/ontology/bundle.py),
+[pattern growth](src/hybrid_miner/mining/pattern_growth.py),
 [PeTTa runner](src/hybrid_miner/mining/petta_runner.py),
 [canonicalization](src/hybrid_miner/mining/canonicalize_patterns.py),
 [exact matching](src/hybrid_miner/mining/exact_matches.py), and

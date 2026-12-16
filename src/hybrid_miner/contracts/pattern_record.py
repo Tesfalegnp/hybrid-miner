@@ -122,6 +122,7 @@ class PatternRecord(_ContractModel):
     causal_statistics: dict[str, float] | None = None
     runtime_cost: float | None = None
     status: str
+    discovery_metadata: dict[str, Any] | None = None
 
     @field_validator("id", "canonical_term", "status")
     @classmethod
@@ -233,6 +234,7 @@ class PatternRecord(_ContractModel):
         "cheap_endpoint",
         "expensive_endpoint",
         "expensive_trace",
+        "discovery_metadata",
     )
     @classmethod
     def validate_json_payload(cls, value: Any, info: Any) -> Any:
