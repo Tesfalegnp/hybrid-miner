@@ -9,10 +9,27 @@
 **Why we do this:** Stage 1 requires exact pinned runtimes (`PeTTa` + `hyperon-miner`), SWI-Prolog, and a clean temporary demo folder before running tests or mining demos.
 
 ```sh
+set -eu
 cd /home/hope/Projects/hybrid-miner
 export PYTHONPATH=src
 export PETTA_ROOT=/tmp/petta-pinned
 export MINER_ROOT=./hyperon-miner
+PETTA_REV=ebdb51168135f7fdf68c59acf7521a1b85c19ba0
+MINER_REV=e955479bca1603597529d175cc22ac1583c67e15
+
+if [ ! -e "$PETTA_ROOT" ]; then
+  git clone https://github.com/trueagi-io/PeTTa.git "$PETTA_ROOT"
+  git -C "$PETTA_ROOT" checkout --detach "$PETTA_REV"
+fi
+
+test "$(git -C "$PETTA_ROOT" rev-parse HEAD)" = "$PETTA_REV" || {
+  printf 'PeTTa checkout at %s is not the required revision %s\n' "$PETTA_ROOT" "$PETTA_REV" >&2
+  exit 1
+}
+test "$(git -C "$MINER_ROOT" rev-parse HEAD)" = "$MINER_REV" || {
+  printf 'Hyperon Miner checkout at %s is not the required revision %s\n' "$MINER_ROOT" "$MINER_REV" >&2
+  exit 1
+}
 
 git -C "$PETTA_ROOT" rev-parse HEAD
 git -C "$MINER_ROOT" rev-parse HEAD
@@ -34,6 +51,7 @@ SWI-Prolog version 11.0.0 for x86_64-linux
 **Why & What:** Proves formatting (`black`), linting (`ruff`), strict static typing (`mypy`), all deterministic unit tests (`199` tests), and all real PeTTa + Hyperon Miner integration and Stage 1 acceptance tests (`28` tests) pass cleanly.
 
 ```sh
+set -eu
 cd /home/hope/Projects/hybrid-miner
 
 # 1. Code formatting, lint, and strict type checks
@@ -45,7 +63,11 @@ cd /home/hope/Projects/hybrid-miner
 PYTHONPATH=src .venv/bin/python -m pytest tests/unit -v
 
 # 3. Full real PeTTa + Hyperon Miner integration & Acceptance 1-5 suite (28 tests)
-PETTA_ROOT=/tmp/petta-pinned MINER_ROOT=./hyperon-miner PYTHONPATH=src \
+PETTA_ROOT=/tmp/petta-pinned
+MINER_ROOT="$(pwd)/hyperon-miner"
+test "$(git -C "$PETTA_ROOT" rev-parse HEAD)" = ebdb51168135f7fdf68c59acf7521a1b85c19ba0
+test "$(git -C "$MINER_ROOT" rev-parse HEAD)" = e955479bca1603597529d175cc22ac1583c67e15
+PETTA_ROOT="$PETTA_ROOT" MINER_ROOT="$MINER_ROOT" PYTHONPATH=src \
   .venv/bin/python -m pytest tests/integration -v
 ```
 
